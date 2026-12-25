@@ -176,8 +176,9 @@ struct scheduler_impl {
 	scheduler_impl& operator=(const scheduler_impl&) = delete;
 	scheduler_impl& operator=(scheduler_impl&&) = delete;
 
-	~scheduler_impl();
+	~scheduler_impl() { join(); }
 
+	void join();
 	void process_task_queue_event(const task_event& evt);
 	void process_command_queue_event(const command_event& evt);
 
@@ -192,8 +193,8 @@ scheduler_impl::scheduler_impl(const bool start_thread, const size_t num_nodes, 
 	if(start_thread) { thread = std::thread(&scheduler_impl::thread_main, this); }
 }
 
-scheduler_impl::~scheduler_impl() {
-	// schedule() will exit as soon as it has processed the shutdown epoch
+void scheduler_impl::join() {
+	// scheduling_loop() exits as soon as it has processed the completion of the shutdown epoch.
 	if(thread.joinable()) { thread.join(); }
 }
 
@@ -212,8 +213,8 @@ void scheduler_impl::process_task_queue_event(const task_event& evt) {
 		    }(); // IIFE
 
 		    for(const auto cmd : commands) {
-			    // If there are multiple commands, the shutdown epoch must come last. m_iggen.delegate must be considered dangling after receiving
-			    // the corresponding instruction, as runtime will begin destroying the executor after it has observed the epoch to be reached.
+			    // If there are multiple commands, the shutdown epoch must come last. The executor stops accepting submissions as soon as it
+			    // reaches the corresponding instruction.
 			    assert(!shutdown_epoch_created);
 			    if(tsk.get_type() == task_type::epoch && tsk.get_epoch_action() == epoch_action::shutdown) { shutdown_epoch_created = tsk.get_id(); }
 
@@ -264,7 +265,7 @@ void scheduler_impl::process_task_queue_event(const task_event& evt) {
 		    cdag.erase_before_epoch(e.tid);
 		    idag.erase_before_epoch(e.tid);
 
-		    // The scheduler will receive the shutdown-epoch completion event via the runtime even if executor destruction has already begun.
+		    // The scheduler receives the shutdown-epoch completion event via the runtime, which joins the scheduler before destroying the executor.
 		    assert(!shutdown_epoch_reached);
 		    if(shutdown_epoch_created && e.tid == *shutdown_epoch_created) { shutdown_epoch_reached = true; }
 	    },
@@ -324,6 +325,12 @@ void scheduler_impl::scheduling_loop() {
 		while(command_queue.should_dequeue(lookahead)) {
 			process_command_queue_event(command_queue.pop());
 		}
+		// The shutdown epoch drains the command queue. Keep the delegate until the final flush, then suppress idle and busy
+		// notifications while waiting for the executor to report completion of the epoch.
+		if(shutdown_epoch_created) {
+			assert(command_queue.empty());
+			dlg = nullptr;
+		}
 	}
 	assert(task_queue.empty());
 	assert(command_queue.empty());
@@ -370,6 +377,8 @@ void scheduler::notify_epoch_reached(const task_id tid) { m_impl->task_queue.pus
 void scheduler::set_lookahead(const experimental::lookahead lookahead) { m_impl->task_queue.push(event_set_lookahead{lookahead}); }
 
 void scheduler::flush_commands() { m_impl->task_queue.push(event_flush_commands{}); }
+
+void scheduler::join() { m_impl->join(); }
 
 } // namespace celerity::detail
 

@@ -394,7 +394,7 @@ namespace detail {
 		    CELERITY_ACCESS_PATTERN_DIAGNOSTICS ? error_policy::log_error : error_policy::ignore;
 		schdlr_policy.instruction_graph_generator.unsafe_oversubscription_error = error_policy::log_warning;
 
-		// The scheduler references tasks by pointer, so we make sure its lifetime is shorter than the task_manager's.
+		// The scheduler references tasks by pointer, so the task graph (m_tdag) that owns them must outlive the scheduler.
 		m_schdlr = std::make_unique<scheduler>(
 		    m_num_nodes, m_local_nid, system, static_cast<scheduler::delegate*>(this), m_command_recorder.get(), m_instruction_recorder.get(), schdlr_policy);
 		if(m_cfg->get_lookahead() != experimental::lookahead::automatic) { m_schdlr->set_lookahead(m_cfg->get_lookahead()); }
@@ -439,15 +439,18 @@ namespace detail {
 			    as_sub_second(starvation_time), 100.0 * ratio, as_sub_second(active_time));
 		}
 
-		// The shutdown epoch is, by definition, the last task (and command / instruction) issued. Since it has now completed, no more scheduler -> executor
-		// traffic will occur, and `runtime` can stop functioning as a scheduler_delegate (which would require m_exec to be live).
+		// The shutdown epoch is, by definition, the last task (and command / instruction) issued. The executor can reach it while the scheduler
+		// is still notifying the executor's submission queue. Join the scheduler to ensure that the last submit has returned before destroying the
+		// queue. At this point `runtime` can stop functioning as a scheduler_delegate (which would require m_exec to be live).
+		m_schdlr->join();
 		m_exec.reset();
 
-		// task_manager references the scheduler as its delegate, so we destroy it first.
+		// task_manager passes newly generated tasks to the scheduler through its delegate (the runtime), so we destroy the task manager first.
 		m_task_mngr.reset();
 
-		// ~executor() joins its thread after notifying the scheduler that the shutdown epoch has been reached, which means that this notification is
-		// sequenced-before the destructor return, and `runtime` can now stop functioning as an executor_delegate (which would require m_schdlr to be live).
+		// ~executor() joins its thread after notifying the scheduler that the shutdown epoch has been reached. This notification therefore
+		// happens-before the destructor returns, and `runtime` can stop functioning as an executor_delegate (which would require m_schdlr to be live).
+		// The scheduler also owns the instructions, so its graphs must remain alive until the executor thread has exited.
 		m_schdlr.reset();
 
 		// With scheduler and executor threads gone, all recorders can be safely accessed from the runtime / application thread
@@ -575,14 +578,16 @@ namespace detail {
 
 	void runtime::impl::on_scheduler_idle() {
 		CELERITY_TRACE("Scheduler is idle");
-		// The executor may have already been destroyed if we are currently shutting down
-		if(m_exec != nullptr) { m_exec->notify_scheduler_idle(true); }
+		// The scheduler stops reporting state changes once it has submitted the shutdown epoch.
+		assert(m_exec != nullptr);
+		m_exec->notify_scheduler_idle(true);
 	}
 
 	void runtime::impl::on_scheduler_busy() {
 		CELERITY_TRACE("Scheduler is busy");
-		// The executor may have already been destroyed if we are currently shutting down
-		if(m_exec != nullptr) { m_exec->notify_scheduler_idle(false); }
+		// Processing the completion of the shutdown epoch must not send another notification to the executor.
+		assert(m_exec != nullptr);
+		m_exec->notify_scheduler_idle(false);
 	}
 
 	// executor::delegate

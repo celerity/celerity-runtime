@@ -78,6 +78,10 @@ class scheduler {
 
 	void flush_commands();
 
+	/// Waits for the scheduler thread to finish after the shutdown epoch. Once this returns, the scheduler will no longer call its delegate.
+	/// The instruction graph remains alive until the scheduler is destroyed, so the executor can still access its instructions during shutdown.
+	void join();
+
   private:
 	scheduler() = default; // used by scheduler_testspy
 

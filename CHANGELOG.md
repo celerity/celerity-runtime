@@ -10,6 +10,10 @@ Versioning](http://semver.org/spec/v2.0.0.html).
 
 This release is WIP
 
+### Fixed
+
+- Fix a race between the scheduler's final submission and destruction of the executor during runtime shutdown
+
 ### Internal
 
 - Check mock allocations on the test thread and keep verification data alive for asynchronous tasks in the system benchmarks
