@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic
 Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [WIP]
+
+This release is WIP
+
+### Internal
+
+- Check mock allocations on the test thread and keep verification data alive for asynchronous tasks in the system benchmarks
+
 ## [0.7.1] - 2026-09-02
 
 This minor release focuses mainly on compatibility with Windows including some longstanding bugfixes as drive by.

@@ -10,6 +10,7 @@
 
 #include <condition_variable>
 #include <mutex>
+#include <variant>
 
 using namespace celerity;
 using namespace celerity::detail;
@@ -185,7 +186,7 @@ class mock_exec_communicator final : public communicator {
 	operations_log* m_log;
 };
 
-/// Mock backend implementation that collects an `operations_log` and does some lightweight checking on operation arguments.
+/// Mock backend implementation that collects an `operations_log` for lightweight checking of operation arguments on the test thread.
 class mock_backend final : public backend {
   public:
 	mock_backend(const system_info& system, operations_log* const log) : m_system(system), m_log(log) {}
@@ -262,11 +263,9 @@ class mock_backend final : public backend {
 
 	/// alloc operations must return a non-null pointer, which we simply conjure from an integer to allow tests to identify allocations in the log.
 	void* mock_alloc(const size_t size, const size_t alignment) {
-		REQUIRE(size > 0);
-		REQUIRE(alignment > 0);
-		CHECK(size >= alignment);
-		CHECK(size % alignment == 0);
-		const auto address = (m_last_mock_alloc_address + alignment) / alignment * alignment;
+		// Even an invalid alignment must make it into the log for inspection on the test thread.
+		const auto align = alignment == 0 ? size_t{1} : alignment;
+		const auto address = (m_last_mock_alloc_address + align) / align * align;
 		m_last_mock_alloc_address = address + size;
 		return reinterpret_cast<void*>(address);
 	}
@@ -435,6 +434,18 @@ class executor_test_context final : private executor::delegate {
 		CHECK(m_executor != nullptr);
 		epoch(epoch_action::shutdown, instruction_garbage{});
 		m_executor.reset();
+
+		// Catch2 assertions can race each other when called from the executor and the test thread concurrently.
+		const auto check_alloc = [](const ops::common_alloc& alloc) {
+			REQUIRE(alloc.size > 0);
+			REQUIRE(alloc.alignment > 0);
+			CHECK(alloc.size >= alloc.alignment);
+			CHECK(alloc.size % alloc.alignment == 0);
+		};
+		for(const auto& op : m_log) {
+			if(const auto host = std::get_if<ops::host_alloc>(&op)) { check_alloc(*host); }
+			if(const auto device = std::get_if<ops::device_alloc>(&op)) { check_alloc(*device); }
+		}
 		return std::move(m_log);
 	}
 
