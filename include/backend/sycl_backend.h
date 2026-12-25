@@ -127,7 +127,8 @@ class sycl_backend : public backend {
 	// It wraps the async_event returned by the task in a delayed_async_event
 	async_event enqueue_device_work(const device_id device, const size_t lane, const std::function<async_event(sycl::queue&)>& work);
 
-	bool is_profiling_enabled() const;
+	/// Whether events from the queues of this device provide SYCL profiling information.
+	bool is_profiling_enabled(device_id device) const;
 
   private:
 	struct impl;

@@ -20,6 +20,8 @@ This release is WIP
 - Synchronize task graph pruning with the scheduler and executor to avoid a data race when reclaiming tasks after an epoch or horizon
 - Allow all nodes to retry initialization if device selection fails on every node. 
   Keep MPI initialized until shutdown or normal application exit
+- Skip native timings on devices without SYCL queue profiling support or when a diagnostic query fails, 
+  and avoid reporting Tracy throughput for zero-duration operations
 
 ### Internal
 

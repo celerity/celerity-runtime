@@ -28,7 +28,7 @@ class async_event_impl {
 	/// void* return type on async_event_impl is somewhat leaky, but we don't gain much by wrapping it in a std::any.
 	virtual void* get_result() { return nullptr; }
 
-	/// Returns the time execution time as measured if profiling was enabled in the issuing component. Requires `is_complete()` to be true.
+	/// Returns the execution time as measured if profiling was enabled in the issuing component. Requires `is_complete()` to be true.
 	virtual std::optional<std::chrono::nanoseconds> get_native_execution_time() { return std::nullopt; }
 };
 
@@ -62,9 +62,12 @@ class [[nodiscard]] async_event {
 		return m_impl->get_result();
 	}
 
-	std::optional<std::chrono::nanoseconds> get_native_execution_time() const {
+	/// Best-effort timing for trace logging and Tracy. A failed diagnostic must not unwind the executor thread.
+	std::optional<std::chrono::nanoseconds> get_native_execution_time() const noexcept {
 		assert(m_impl != nullptr);
-		return m_impl->get_native_execution_time();
+		try {
+			return m_impl->get_native_execution_time();
+		} catch(...) { return std::nullopt; }
 	}
 
   private:

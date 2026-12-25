@@ -17,6 +17,7 @@
 #include "utils.h"
 #include "version.h"
 
+#include <chrono>
 #include <deque>
 #include <memory>
 #include <optional>
@@ -221,7 +222,7 @@ void tracy_integration::end_instruction_zone(const TracyCZoneCtx& ctx, const ins
 		if(opt_event != nullptr) {
 			if(const auto native_execution_time = opt_event->get_native_execution_time(); native_execution_time.has_value()) {
 				fmt::format_to(std::back_inserter(text), "\nnative execution time: {:.2f}", as_sub_second(*native_execution_time));
-				if(info.bytes_processed.has_value()) {
+				if(info.bytes_processed.has_value() && *native_execution_time > std::chrono::nanoseconds::zero()) {
 					fmt::format_to(std::back_inserter(text), "\nthroughput: {:.2f}", as_decimal_throughput(*info.bytes_processed, *native_execution_time));
 				}
 			}
