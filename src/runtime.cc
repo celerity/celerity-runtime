@@ -329,8 +329,6 @@ namespace detail {
 			}
 		}
 
-		cgf_diagnostics::make_available();
-
 		std::vector<sycl::device> devices;
 		{
 			CELERITY_DETAIL_TRACY_ZONE_SCOPED("runtime::select_devices", runtime_select_devices);
@@ -403,6 +401,9 @@ namespace detail {
 		m_task_mngr->generate_epoch_task(epoch_action::init);
 
 		m_num_local_devices = system.devices.size();
+
+		// If device selection fails, a subsequent attempt to initialize the runtime must find no active diagnostics on this thread.
+		cgf_diagnostics::make_available();
 	}
 
 	void runtime::impl::require_call_from_application_thread() const {
@@ -484,8 +485,6 @@ namespace detail {
 		m_task_recorder.reset();
 
 		cgf_diagnostics::teardown();
-
-		if(!s_test_mode) { mpi_finalize_once(); }
 	}
 
 	task_id runtime::impl::submit(raw_command_group&& cg) {
@@ -708,20 +707,25 @@ namespace detail {
 	runtime runtime::s_instance; // definition of static member
 
 	void runtime::mpi_initialize_once(int* argc, char*** argv) {
+		if(s_mpi_finalized) { throw std::logic_error("The Celerity runtime cannot be re-initialized after shutdown."); }
+		if(s_mpi_initialized) return; // A previous attempt at starting the runtime failed after MPI_Init_thread.
 #if CELERITY_ENABLE_MPI
 		CELERITY_DETAIL_TRACY_ZONE_SCOPED_V("mpi::init", mpi_init, "MPI_Init");
-		assert(!s_mpi_initialized);
 		int provided = -1;
 		MPI_Init_thread(argc, argv, MPI_THREAD_MULTIPLE, &provided);
 		assert(provided == MPI_THREAD_MULTIPLE);
+		// Even if device selection fails, the process must eventually finalize MPI. On successful initialization we register
+		// shutdown() afterwards, so that all runtime objects are destroyed before MPI is finalized.
+		if(!s_test_mode) { std::atexit(mpi_finalize_once); }
 #endif // CELERITY_ENABLE_MPI
 		s_mpi_initialized = true;
 	}
 
 	void runtime::mpi_finalize_once() {
+		if(!s_mpi_initialized || s_mpi_finalized) return;
 #if CELERITY_ENABLE_MPI
 		CELERITY_DETAIL_TRACY_ZONE_SCOPED_V("mpi::finalize", mpi_finalize, "MPI_Finalize");
-		assert(s_mpi_initialized && !s_mpi_finalized && (!s_test_mode || !has_instance()));
+		assert(!has_instance());
 		MPI_Finalize();
 #endif // CELERITY_ENABLE_MPI
 		s_mpi_finalized = true;
@@ -738,7 +742,11 @@ namespace detail {
 		return s_instance;
 	}
 
-	void runtime::shutdown() { s_instance.m_impl.reset(); }
+	void runtime::shutdown() {
+		// Destroy all communicators before finalizing MPI, even when shutting down explicitly.
+		s_instance.m_impl.reset();
+		if(!s_test_mode) { mpi_finalize_once(); }
+	}
 
 	task_id runtime::submit(raw_command_group&& cg) { return m_impl->submit(std::move(cg)); }
 

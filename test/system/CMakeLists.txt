@@ -1,3 +1,12 @@
+# The regular fixture manages the lifetime of the runtime and MPI. Exercise application startup in a fresh process instead.
+add_executable(runtime_startup runtime_startup.cc)
+set_test_target_parameters(runtime_startup runtime_startup.cc)
+add_test(NAME runtime_startup COMMAND runtime_startup retry)
+
+if(NOT CELERITY_ENABLE_MPI)
+  return()
+endif()
+
 set(SYSTEM_TEST_TARGETS
   distr_tests
   mpi_tests
