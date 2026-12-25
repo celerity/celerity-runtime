@@ -176,7 +176,7 @@ class scheduler_test_context final : private task_manager::delegate {
 		return m_tm.generate_command_group_task(invoke_command_group_function(cgf));
 	}
 
-	void task_created(const task* tsk) override {
+	void task_created(const task* tsk, const std::shared_ptr<submission_profile>& /* profile */) override {
 		if(m_scheduler == nullptr) { FAIL("scheduler_test_context already finish()ed"); }
 		m_scheduler->notify_task_created(tsk);
 	}

@@ -138,7 +138,7 @@ struct command_graph_generator_benchmark_context : private task_manager::delegat
 
 	explicit command_graph_generator_benchmark_context(const size_t num_nodes) : num_nodes(num_nodes) { tm.generate_epoch_task(epoch_action::init); }
 
-	void task_created(const task* tsk) override { cggen.build_task(*tsk); }
+	void task_created(const task* tsk, const std::shared_ptr<submission_profile>& /* profile */) override { cggen.build_task(*tsk); }
 
 	command_graph_generator_benchmark_context(const command_graph_generator_benchmark_context&) = delete;
 	command_graph_generator_benchmark_context(command_graph_generator_benchmark_context&&) = delete;
@@ -178,7 +178,7 @@ struct instruction_graph_generator_benchmark_context final : private task_manage
 		tm.generate_epoch_task(epoch_action::init);
 	}
 
-	void task_created(const task* tsk) override {
+	void task_created(const task* tsk, const std::shared_ptr<submission_profile>& /* profile */) override {
 		for(const auto cmd : cggen.build_task(*tsk)) {
 			iggen.compile(*cmd);
 		}
@@ -303,7 +303,7 @@ struct scheduler_benchmark_context : private task_manager::delegate { // NOLINT(
 		}));
 	}
 
-	void task_created(const task* tsk) override { schdlr.notify_task_created(tsk); }
+	void task_created(const task* tsk, const std::shared_ptr<submission_profile>& /* profile */) override { schdlr.notify_task_created(tsk); }
 };
 
 template <typename BaseBenchmarkContext>

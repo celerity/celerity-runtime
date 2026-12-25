@@ -206,7 +206,7 @@ class idag_test_context final : private task_manager::delegate {
 
 	static memory_id get_native_memory(const device_id did) { return first_device_memory_id + did; }
 
-	void task_created(const task* tsk) override {
+	void task_created(const task* tsk, const std::shared_ptr<submission_profile>& /* profile */) override {
 		if(m_finished) { FAIL("idag_test_context already finish()ed"); }
 		const uncaught_exception_guard guard(this);
 		for(const auto cmd : m_cggen.build_task(*tsk)) {

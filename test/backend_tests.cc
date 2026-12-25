@@ -432,6 +432,16 @@ TEST_CASE("backends report execution time when profiling is enabled and supporte
 			    });
 		    },
 		    {}, box_cast<3>(box<0>()), {});
+		test_utils::await(event);
+		const auto times = event.get_kernel_timestamps();
+		CHECK(times.has_value() == enable_profiling);
+		if(times) {
+			CHECK(times->submission.begin <= times->submission.end);
+			REQUIRE(times->device.has_value() == device_profiling);
+			if(times->device) {
+				CHECK(event.get_native_execution_time() == std::chrono::nanoseconds(times->device->command_end - times->device->command_start));
+			}
+		}
 	}
 
 	SECTION("on host tasks") {
@@ -440,6 +450,9 @@ TEST_CASE("backends report execution time when profiling is enabled and supporte
 		    box_cast<3>(box<0>()), nullptr);
 		test_utils::await(event);
 		if(enable_profiling) { CHECK(event.get_native_execution_time() > std::chrono::nanoseconds::zero()); }
+		const auto interval = event.get_host_execution_interval();
+		CHECK(interval.has_value() == enable_profiling);
+		if(interval) { CHECK(event.get_native_execution_time() == interval->end - interval->begin); }
 	}
 
 	const auto unit_box = box_cast<3>(box<0>());

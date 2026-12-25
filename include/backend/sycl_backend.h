@@ -57,6 +57,7 @@ class delayed_async_event final : public async_event_impl {
 	bool is_complete() override;
 	void* get_result() override;
 	std::optional<std::chrono::nanoseconds> get_native_execution_time() override;
+	std::optional<kernel_timestamps> get_kernel_timestamps() override;
 
   private:
 	std::shared_ptr<state> m_state;

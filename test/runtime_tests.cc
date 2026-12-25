@@ -683,6 +683,8 @@ namespace detail {
 		test_utils::allow_max_log_level(detail::log_level::warn); // dry run unconditionally warns when enabled
 
 		env::scoped_test_environment ste(std::unordered_map<std::string, std::string>{{dryrun_envvar_name, "1"}});
+		const bool profile = GENERATE(false, true);
+		if(profile) { experimental::enable_profiling(); }
 
 		queue q;
 		experimental::set_lookahead(q, experimental::lookahead::none);
@@ -698,7 +700,7 @@ namespace detail {
 		CHECK(latest_epoch == task_manager_testspy::initial_epoch_task);
 
 		// each task generates one horizon, the second one causes the first to be applied as an epoch
-		q.submit([&](handler& cgh) { cgh.host_task(on_master_node, [=] {}); });
+		const auto first = q.submit([&](handler& cgh) { cgh.host_task(on_master_node, [=] {}); });
 		q.submit([&](handler& cgh) { cgh.host_task(on_master_node, [=] {}); });
 
 		// we can't queue::wait in this test, so we just try until the horizons have been processed
@@ -716,6 +718,14 @@ namespace detail {
 		q.submit([](handler& cgh) { cgh.host_task(on_master_node, [] {}); });
 		const auto& tdag = runtime_testspy::get_task_graph(rt);
 		CHECK(graph_testspy::count_nodes_if(tdag, [latest_epoch](const task& tsk) { return tsk.get_id() < latest_epoch; }) == 0);
+
+		// A retained profile must still be readable after the task has been pruned.
+		if(profile) {
+			const auto info = first.try_get_profiling_info();
+			REQUIRE(info);
+			CHECK(info->task_id < latest_epoch);
+			CHECK(info->complete);
+		}
 	}
 
 	TEST_CASE("Config reads environment variables correctly", "[env-vars][config]") {

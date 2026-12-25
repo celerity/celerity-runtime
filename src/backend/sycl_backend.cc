@@ -8,6 +8,7 @@
 #include "grid.h"
 #include "named_threads.h"
 #include "nd_memory.h"
+#include "profiled_kernel_event.h"
 #include "system_info.h"
 #include "thread_queue.h"
 #include "tracy.h"
@@ -63,6 +64,11 @@ void* delayed_async_event::get_result() {
 std::optional<std::chrono::nanoseconds> delayed_async_event::get_native_execution_time() {
 	assert(m_state->m_is_ready.load(std::memory_order_acquire));
 	return m_state->m_event.get_native_execution_time();
+}
+
+std::optional<kernel_timestamps> delayed_async_event::get_kernel_timestamps() {
+	assert(m_state->m_is_ready.load(std::memory_order_acquire));
+	return m_state->m_event.get_kernel_timestamps();
 }
 
 template <typename DagManager>
@@ -279,14 +285,20 @@ async_event sycl_backend::enqueue_device_kernel(const device_id device, const si
 {
 	return enqueue_device_work(device, lane, [=, this, acc_infos = std::move(accessor_infos)](sycl::queue& queue) mutable {
 		CELERITY_DETAIL_TRACY_ZONE_SCOPED("sycl::submit", sycl_submit);
+		host_time_interval submission;
+		if(m_impl->config.profiling) { submission.begin = std::chrono::steady_clock::now(); }
 		auto event = queue.submit([&](sycl::handler& sycl_cgh) {
 			auto& hydrator = closure_hydrator::get_instance();
 			hydrator.arm(target::device, std::move(acc_infos));
 			const auto launch_hydrated = hydrator.hydrate<target::device>(sycl_cgh, launch);
 			launch_hydrated(sycl_cgh, execution_range, reduction_ptrs);
 		});
+		if(m_impl->config.profiling) { submission.end = std::chrono::steady_clock::now(); }
 		sycl_backend_detail::flush(queue);
-		return make_async_event<sycl_backend_detail::sycl_event>(std::move(event), is_profiling_enabled(device));
+		if(m_impl->config.profiling) {
+			return make_async_event<sycl_backend_detail::profiled_kernel_event<sycl::event>>(std::move(event), submission, m_impl->devices[device].profiling);
+		}
+		return make_async_event<sycl_backend_detail::sycl_event>(std::move(event), false);
 	});
 }
 

@@ -10,6 +10,12 @@ Versioning](http://semver.org/spec/v2.0.0.html).
 
 This release is WIP
 
+### Added
+
+- Add experimental [submission profiling](docs/profiling.md). Call `experimental::enable_profiling()` on all nodes
+  before runtime initialization to obtain a `local_event` from `queue::submit` with scheduling, transfer and execution
+  timestamps. Use `experimental::aggregate_event` or `experimental::aggregate_events` to collect timings across nodes
+
 ### Changed
 
 - Attempting to re-initialize the runtime after `runtime::shutdown()` now throws `std::logic_error`, including in builds without MPI

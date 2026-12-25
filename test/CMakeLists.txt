@@ -56,6 +56,7 @@ set(TEST_TARGETS
   out_of_order_engine_tests
   print_graph_tests
   print_utils_tests
+  profiling_tests
   region_map_tests
   range_tests
   range_mapper_tests

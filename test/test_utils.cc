@@ -318,6 +318,11 @@ void runtime_fixture::destroy_runtime_now() {
 	m_runtime_manually_destroyed = true;
 }
 
+profiling_fixture::profiling_fixture() {
+	allow_higher_level_log_messages(
+	    spdlog::level::warn, "Device D[0-9]+ does not support sycl::aspect::queue_profiling\\. Profiles will not contain device timestamps for its kernels\\.");
+}
+
 void allow_backend_fallback_warnings() { allow_higher_level_log_messages(spdlog::level::warn, test_utils_detail::expected_backend_fallback_warnings_regex); }
 
 void allow_dry_run_executor_warnings() { allow_higher_level_log_messages(spdlog::level::warn, test_utils_detail::expected_dry_run_executor_warnings_regex); }

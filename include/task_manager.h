@@ -19,6 +19,7 @@ namespace celerity {
 namespace detail {
 
 	class task_recorder;
+	struct submission_profile;
 
 	// TODO rename to task_graph_generator eventually
 	class task_manager {
@@ -37,7 +38,7 @@ namespace detail {
 
 		  public:
 			/// Called whenever new tasks have been generated and inserted into the tasks graph.
-			virtual void task_created(const task* tsk) = 0;
+			virtual void task_created(const task* tsk, const std::shared_ptr<submission_profile>& profile) = 0;
 		};
 
 		struct policy_set {
@@ -54,12 +55,12 @@ namespace detail {
 		task_manager& operator=(task_manager&&) = delete;
 		~task_manager() = default;
 
-		task_id generate_command_group_task(raw_command_group&& cg) {
+		task_id generate_command_group_task(raw_command_group&& cg, const std::shared_ptr<submission_profile>& profile = {}) {
 			const auto tid = m_next_tid++;
 			auto unique_tsk = detail::make_command_group_task(tid, m_num_collective_nodes, std::move(cg));
 			auto& tsk = register_task_internal(std::move(unique_tsk));
 			compute_dependencies(tsk);
-			invoke_callbacks(&tsk);
+			invoke_callbacks(&tsk, profile);
 			if(need_new_horizon()) { generate_horizon_task(); }
 			++m_num_user_command_groups_submitted;
 			return tid;
@@ -168,7 +169,7 @@ namespace detail {
 
 		task& register_task_internal(std::unique_ptr<task> task);
 
-		void invoke_callbacks(const task* tsk) const;
+		void invoke_callbacks(const task* tsk, const std::shared_ptr<submission_profile>& profile = {}) const;
 
 		void add_dependency(task& depender, task& dependee, dependency_kind kind, dependency_origin origin);
 

@@ -39,4 +39,5 @@ TEST_CASE("thread_queue reports execution times when profiling is enabled", "[th
 
 	CHECK(evt1.get_native_execution_time().has_value());
 	CHECK(evt2.get_native_execution_time().value() >= std::chrono::milliseconds(99));
+	CHECK(evt1.get_host_execution_interval()->end <= evt2.get_host_execution_interval()->begin);
 }

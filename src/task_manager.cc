@@ -186,8 +186,8 @@ namespace detail {
 		return *tsk;
 	}
 
-	void task_manager::invoke_callbacks(const task* tsk) const {
-		if(m_delegate != nullptr) { m_delegate->task_created(tsk); }
+	void task_manager::invoke_callbacks(const task* tsk, const std::shared_ptr<submission_profile>& profile) const {
+		if(m_delegate != nullptr) { m_delegate->task_created(tsk, profile); }
 		if(m_task_recorder != nullptr) {
 			m_task_recorder->record(task_record(*tsk, [this](const buffer_id bid) { return m_buffers.at(bid).debug_name; }));
 		}

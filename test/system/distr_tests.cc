@@ -1,4 +1,5 @@
 #include "../test_utils.h"
+#include "submission_profile.h"
 
 #include <algorithm>
 
@@ -443,6 +444,240 @@ namespace detail {
 		experimental::for_each_item(copy_buf.get_range(), [&](const item<2>& item) {
 			REQUIRE_LOOP(result[item] == item.get_id()); //
 		});
+	}
+
+	TEST_CASE_METHOD(test_utils::profiling_fixture, "a local profiling wait on an idle node releases sends for earlier tasks", "[profiling]") {
+		namespace cx = experimental;
+		cx::enable_profiling(cx::profiling_clock::local);
+		queue q;
+		auto& rt = runtime::get_instance();
+		if(runtime_testspy::get_num_nodes(rt) < 2) { SKIP("Test needs at least 2 participating nodes"); }
+		cx::set_lookahead(q, cx::lookahead::infinite);
+
+		buffer<int, 1> data(256);
+		buffer<int, 1> result(1);
+		q.submit([&](handler& cgh) {
+			accessor out{data, cgh, access::one_to_one{}, write_only, no_init};
+			cgh.parallel_for(data.get_range(), [=](item<1> i) { out[i] = 2; });
+		});
+		q.submit([&](handler& cgh) {
+			accessor in{data, cgh, access::all{}, read_only_host_task};
+			accessor out{result, cgh, access::all{}, write_only_host_task, no_init};
+			cgh.host_task(on_master_node, [=] { out[0] = in[0] + in[255]; });
+		});
+		int value = 0;
+		const auto last = q.submit([&](handler& cgh) {
+			accessor in{result, cgh, access::all{}, read_only_host_task};
+			cgh.host_task(on_master_node, [=, &value] { value = in[0]; });
+		});
+
+		// Let the scheduler see all submissions before querying. Only node zero has a command for the final task.
+		auto& schdlr = runtime_testspy::get_schdlr(rt);
+		scheduler_testspy::inspect_thread(schdlr, [](const auto&) {});
+		CHECK_FALSE(last.try_get_profiling_info());
+		const auto local = last.get_profiling_info();
+		if(local.node_id == 0) {
+			CHECK(value == 4);
+		} else {
+			CHECK_FALSE(local.instruction_build_begin);
+			const auto has_send = scheduler_testspy::inspect_thread(schdlr, [](const auto& state) {
+				return graph_testspy::find_node_if(*state.idag, [](const instruction& instr) { return utils::isa<send_instruction>(&instr); }) != nullptr;
+			});
+			CHECK(has_send);
+			if(!has_send) { cx::flush(q); } // Avoid hanging the other nodes on regression.
+		}
+		CHECK(cx::aggregate_event(last).host_task_end.num_readings() == 1);
+	}
+
+	TEST_CASE_METHOD(test_utils::profiling_fixture, "profiling includes send-only and idle nodes", "[profiling]") {
+		namespace cx = experimental;
+		const auto clock = GENERATE(cx::profiling_clock::shared, cx::profiling_clock::local);
+		cx::enable_profiling(clock);
+		queue q;
+		const auto num_nodes = runtime_testspy::get_num_nodes(runtime::get_instance());
+		const auto nid = runtime_testspy::get_local_nid(runtime::get_instance());
+		if(num_nodes < 2) { SKIP("Test needs at least 2 participating nodes"); }
+		cx::set_lookahead(q, cx::lookahead::infinite);
+
+		buffer<int, 1> buf(256);
+		const auto writer = q.submit([&](handler& cgh) {
+			accessor w{buf, cgh, access::one_to_one{}, write_only, no_init};
+			cx::hint(cgh, cx::hints::oversubscribe{2});
+			cgh.parallel_for(buf.get_range(), [=](item<1> i) { w[i] = 17; });
+		});
+		const auto reader = q.submit([&](handler& cgh) {
+			accessor r{buf, cgh, access::all{}, read_only_host_task};
+			cgh.host_task(on_master_node, [=] { (void)r; });
+		});
+		const auto host = q.submit([](handler& cgh) { cgh.host_task(on_master_node, [] {}); });
+		const auto reads = cx::aggregate_event(reader);
+		if(clock == cx::profiling_clock::shared) { cx::recalibrate_profiling_clocks(q); }
+		const auto writes = cx::aggregate_event(writer);
+		const auto hosts = cx::aggregate_event(host);
+		const auto local = writer.try_get_profiling_info();
+		REQUIRE(local);
+		REQUIRE(writes.profiles().size() == num_nodes);
+		CHECK(writes.profiles()[nid].complete == local->complete);
+		if(local->calibration) {
+			REQUIRE(writes.profiles()[nid].calibration);
+			CHECK(writes.profiles()[nid].calibration->device_origin == local->calibration->device_origin);
+		}
+		const size_t timed_nodes = std::count_if(writes.profiles().begin(), writes.profiles().end(),
+		    [](const auto& p) { return std::any_of(p.kernels.begin(), p.kernels.end(), [](const auto& k) { return k.command_start.has_value(); }); });
+		CHECK(writes.command_submit.num_readings() == timed_nodes);
+		CHECK(writes.command_start.num_readings() == timed_nodes);
+		CHECK(writes.network_begin.num_readings() == 0);
+		CHECK(writes.command_end.num_readings() == timed_nodes);
+		REQUIRE(writes.profiles()[nid].kernels.size() == local->kernels.size());
+		for(size_t i = 0; i < local->kernels.size(); ++i) {
+			const auto& k = writes.profiles()[nid].kernels[i];
+			const auto& actual = local->kernels[i];
+			const bool timed = runtime_testspy::device_supports_profiling(runtime::get_instance(), actual.device_id);
+			CHECK(actual.command_submit.has_value() == timed);
+			CHECK(actual.command_start.has_value() == timed);
+			CHECK(actual.command_end.has_value() == timed);
+			CHECK(k.device_id == actual.device_id);
+			CHECK(k.launch_index == actual.launch_index);
+			CHECK(k.kernel_submit_begin == actual.kernel_submit_begin);
+			CHECK(k.kernel_submit_end == actual.kernel_submit_end);
+			CHECK(k.complete == actual.complete);
+			CHECK(k.device_clock_correction == actual.device_clock_correction);
+			CHECK(k.command_submit == actual.command_submit);
+			CHECK(k.command_start == actual.command_start);
+			CHECK(k.command_end == actual.command_end);
+			CHECK(k.raw_command_submit == actual.raw_command_submit);
+			CHECK(k.raw_command_start == actual.raw_command_start);
+			CHECK(k.raw_command_end == actual.raw_command_end);
+		}
+		CHECK(reads.complete.num_readings() == num_nodes);
+		CHECK(reads.network_begin.num_readings() == num_nodes);
+		CHECK(reads.network_end.num_readings() == num_nodes);
+		CHECK(reads.host_task_start.num_readings() == 1);
+		CHECK(reads.host_task_end.values()[0].has_value());
+		CHECK(reads.command_submit.num_readings() == 0);
+		for(size_t i = 0; i < num_nodes; ++i) {
+			const auto& p = reads.profiles()[i];
+			CHECK(p.node_id == i);
+			CHECK(p.task_id == reads.profiles()[0].task_id);
+			CHECK(p.calibration.has_value() == (clock == cx::profiling_clock::shared));
+			CHECK(p.transfer_begin <= p.network_begin);
+			CHECK(p.network_begin <= p.network_end);
+			CHECK(p.network_end <= p.transfer_end);
+			CHECK(p.transfer_end <= p.complete);
+			CHECK(p.kernels.empty());
+			CHECK(writes.profiles()[i].kernels.size() >= 2);
+		}
+		CHECK(hosts.submit.num_readings() == num_nodes);
+		CHECK(hosts.command_build_end.num_readings() == num_nodes);
+		CHECK(hosts.instruction_build_end.num_readings() == 1);
+		CHECK(hosts.host_task_start.num_readings() == 1);
+		CHECK(hosts.transfer_begin.num_readings() == 0);
+		CHECK(hosts.complete.num_readings() == num_nodes);
+		CHECK((hosts.host_task_end - reads.host_task_end).num_readings() == 1);
+		CHECK((reads.network_end - writes.kernel_submit_begin).num_readings() == num_nodes);
+
+		// A batch returns the same profiles as individual aggregations, and also waits for submissions that are still held back.
+		const auto late = q.submit([](handler& cgh) { cgh.host_task(experimental::collective, [](experimental::collective_partition) {}); });
+		const auto batch = cx::aggregate_events({host, late, writer, reader});
+		REQUIRE(batch.size() == 4);
+		const std::vector<const cx::aggregated_event*> individual{&hosts, nullptr, &writes, &reads};
+		for(size_t e = 0; e < batch.size(); ++e) {
+			REQUIRE(batch[e].profiles().size() == num_nodes);
+			for(size_t i = 0; i < num_nodes; ++i) {
+				const auto& p = batch[e].profiles()[i];
+				CHECK(p.node_id == i);
+				if(individual[e] == nullptr) continue;
+				const auto& expected = individual[e]->profiles()[i];
+				CHECK(p.task_id == expected.task_id);
+				CHECK(p.submit == expected.submit);
+				CHECK(p.complete == expected.complete);
+				CHECK(p.command_end == expected.command_end);
+				CHECK(p.network_end == expected.network_end);
+				REQUIRE(p.kernels.size() == expected.kernels.size());
+				if(!p.kernels.empty()) { CHECK(p.kernels.back().raw_command_end == expected.kernels.back().raw_command_end); }
+			}
+		}
+		CHECK(batch[1].host_task_end.num_readings() == num_nodes);
+		CHECK(batch[1].profiles()[0].task_id > hosts.profiles()[0].task_id);
+		CHECK(cx::aggregate_events({}).empty());
+	}
+
+	TEST_CASE_METHOD(test_utils::profiling_fixture, "profiling tracks split receives and reductions on the consuming submission", "[profiling]") {
+		namespace cx = experimental;
+		cx::enable_profiling();
+		queue q;
+		const auto num_nodes = runtime_testspy::get_num_nodes(runtime::get_instance());
+		if(num_nodes < 2) { SKIP("Test needs at least 2 participating nodes"); }
+		buffer<int, 2> buf(range(64, 64));
+		buffer<int, 1> sum(1);
+		q.submit([&](handler& cgh) {
+			const auto transposed = [](const chunk<2> in) -> subrange<2> { return {{in.offset[1], in.offset[0]}, {in.range[1], in.range[0]}}; };
+			accessor w{buf, cgh, transposed, write_only, no_init};
+			cgh.parallel_for(buf.get_range(), [=](item<2> i) { w[{i[1], i[0]}] = 1; });
+		});
+		const auto reduce = q.submit([&](handler& cgh) {
+			accessor r{buf, cgh, access::one_to_one{}, read_only};
+			cgh.parallel_for(
+			    buf.get_range(), reduction(sum, cgh, sycl::plus<int>{}, property::reduction::initialize_to_identity{}), [=](item<2> i, auto& s) { s += r[i]; });
+		});
+		const auto read = q.submit([&](handler& cgh) {
+			accessor r{sum, cgh, access::all{}, read_only_host_task};
+			cgh.host_task(on_master_node, [=] { (void)r; });
+		});
+		const auto reduced = cx::aggregate_event(reduce);
+		const auto gathered = cx::aggregate_event(read);
+		CHECK(reduced.network_begin.num_readings() == num_nodes);
+		CHECK(reduced.network_end.num_readings() == num_nodes);
+		CHECK(gathered.network_begin.num_readings() == num_nodes);
+		CHECK(gathered.network_end.num_readings() == num_nodes);
+		CHECK(gathered.host_task_start.num_readings() == 1);
+		CHECK(gathered.command_submit.num_readings() == 0);
+		CHECK(q.fence(sum).get()[0] == 64 * 64);
+	}
+
+	TEST_CASE_METHOD(test_utils::profiling_fixture, "all nodes reject mismatched or empty events and can continue profiling", "[profiling]") {
+		namespace cx = experimental;
+		int num_ranks = 0;
+		int rank = 0;
+		MPI_Comm_size(MPI_COMM_WORLD, &num_ranks);
+		MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+		if(num_ranks < 2) {
+			queue q;
+			SKIP("Test needs at least 2 participating nodes");
+		}
+
+		// The runtime does not start anywhere unless all nodes agree, so no node is left waiting in a collective operation.
+		const auto mismatch = GENERATE(values<std::pair<int, int>>({{0, 1}, {1, 2}, {0, 2}}));
+		const auto request = [&](const int selection) {
+			if(selection == 1) { cx::enable_profiling(cx::profiling_clock::shared); }
+			if(selection == 2) { cx::enable_profiling(cx::profiling_clock::local); }
+		};
+		request(rank == 0 ? mismatch.first : mismatch.second);
+		CHECK_THROWS_AS(runtime::init(nullptr, nullptr), std::logic_error);
+		CHECK_FALSE(runtime::has_instance());
+
+		cx::enable_profiling(cx::profiling_clock::local);
+		queue q;
+		auto& rt = runtime::get_instance();
+		const auto nid = runtime_testspy::get_local_nid(rt);
+		const auto a = q.submit([](handler& cgh) { cgh.host_task(on_master_node, [] {}); });
+		const auto b = q.submit([](handler& cgh) { cgh.host_task(on_master_node, [] {}); });
+		CHECK_THROWS_AS(cx::aggregate_event(nid == 0 ? a : b), std::logic_error);
+		CHECK_THROWS_AS(cx::aggregate_event(nid == 0 ? a : cx::local_event{}), std::logic_error);
+		const std::vector<cx::local_event> forward{a, b};
+		const std::vector<cx::local_event> reverse{b, a};
+		const std::vector<cx::local_event> single{a};
+		CHECK_THROWS_AS(cx::aggregate_events(nid == 0 ? forward : reverse), std::logic_error);
+		CHECK_THROWS_AS(cx::aggregate_events(nid == 0 ? forward : single), std::logic_error);
+		CHECK_THROWS_AS(cx::aggregate_events(nid == 0 ? single : std::vector<cx::local_event>{}), std::logic_error);
+		CHECK(cx::aggregate_events(reverse).size() == 2);
+		// If a single node fails to extract its SYCL timestamps, the other nodes must also return from the collective.
+		const auto failed = rt.begin_profiling();
+		if(nid == 0) { failed->kernels.emplace_back().event = make_complete_event(); }
+		failed->all_batches_received = true;
+		failed->complete_if_ready();
+		CHECK_THROWS_AS(rt.aggregate_events(std::vector{failed}), std::runtime_error);
+		CHECK(cx::aggregate_event(a).host_task_end.num_readings() == 1);
 	}
 
 } // namespace detail

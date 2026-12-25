@@ -298,7 +298,7 @@ TEST_CASE("scheduler reports idle and busy phases") { //
 		enum class state { idle, busy };
 		std::vector<state> state_transitions; // unprotected, don't access until shutdown epoch has been reached
 
-		void flush(std::vector<const instruction*> instructions, std::vector<outbound_pilot> pilots) override {
+		void flush(instruction_batch /* batch */, batch_profile /* profile */) override {
 			// We abuse the flush callback to control how quickly the scheduler can process events
 			while(delay_flush) {}
 			flush_count++;

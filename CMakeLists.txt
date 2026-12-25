@@ -268,6 +268,7 @@ set(PUBLIC_HEADERS
   include/log.h
   include/partition.h
   include/print_utils.h
+  include/profiling.h
   include/queue.h
   include/range_mapper.h
   include/ranges.h
@@ -292,6 +293,9 @@ set(SOURCES
   src/named_threads.cc
   src/out_of_order_engine.cc
   src/print_graph.cc
+  src/profiling.cc
+  src/profiling_aggregation.cc
+  src/profiling_session.cc
   src/recorders.cc
   src/receive_arbiter.cc
   src/runtime.cc

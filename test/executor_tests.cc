@@ -399,7 +399,7 @@ class executor_test_context final : private executor::delegate {
 		submit<reduce_instruction>(rid, source_allocation_id, num_source_values, dest_allocation_id);
 	}
 
-	void outbound_pilot(const outbound_pilot& pilot) { m_executor->submit({}, {pilot}); }
+	void outbound_pilot(const outbound_pilot& pilot) { m_executor->submit({{}, {pilot}}, {}); }
 
 	void send(const node_id to_nid, const message_id msgid, const allocation_id source_aid, const range<3>& source_alloc_range, const id<3>& offset_in_alloc,
 	    const range<3>& send_range, const size_t elem_size) //
@@ -477,7 +477,7 @@ class executor_test_context final : private executor::delegate {
 		const auto iid = instruction_id(m_next_iid++);
 		auto instr = std::make_unique<Instruction>(iid, 0, std::forward<CtorParams>(ctor_args)...);
 		if(m_last_iid.has_value()) { instr->add_dependency(*m_last_iid); }
-		m_executor->submit({instr.get()}, {});
+		m_executor->submit({{instr.get()}, {}}, {});
 		m_instructions.push_back(std::move(instr));
 		m_last_iid = iid;
 		return iid;

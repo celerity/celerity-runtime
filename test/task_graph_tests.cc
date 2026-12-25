@@ -23,7 +23,7 @@ namespace detail {
 	TEST_CASE("task_manager calls into delegate on task creation", "[task_manager]") {
 		struct counter_delegate final : public task_manager::delegate {
 			size_t counter = 0;
-			void task_created(const task* /* tsk */) override { counter++; }
+			void task_created(const task* /* tsk */, const std::shared_ptr<submission_profile>& /* profile */) override { counter++; }
 		};
 
 		counter_delegate delegate;

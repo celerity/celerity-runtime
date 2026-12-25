@@ -2,10 +2,13 @@
 
 #include "cgf.h"
 #include "device_selector.h"
+#include "profiling.h"
 #include "ranges.h"
 #include "types.h"
 
 #include <memory>
+#include <optional>
+#include <span>
 
 
 namespace celerity {
@@ -26,6 +29,9 @@ namespace detail {
 
 		static bool has_instance() { return s_instance.m_impl != nullptr; }
 
+		/// Makes the next runtime instance profile all submissions. Throws if a running instance was started with a different setting.
+		static void request_profiling(experimental::profiling_clock clock);
+
 		static void shutdown();
 
 		static runtime& get_instance();
@@ -36,7 +42,14 @@ namespace detail {
 		runtime& operator=(runtime&&) = delete;
 		~runtime() = default;
 
-		task_id submit(raw_command_group&& cg);
+		task_id submit(raw_command_group&& cg, const std::shared_ptr<submission_profile>& profile = {});
+
+		/// Returns null unless this runtime profiles submissions.
+		std::shared_ptr<submission_profile> begin_profiling();
+
+		std::vector<experimental::aggregated_event> aggregate_events(std::span<const std::shared_ptr<submission_profile>> profiles);
+
+		void recalibrate_profiling_clocks();
 
 		task_id fence(buffer_access access, std::unique_ptr<task_promise> fence_promise);
 
@@ -77,6 +90,8 @@ namespace detail {
 		static bool s_test_mode;
 		static bool s_test_active;
 		static bool s_test_runtime_was_instantiated;
+
+		static std::optional<experimental::profiling_clock> s_requested_profiling; ///< consumed by the next init()
 
 		static void mpi_initialize_once(int* argc, char*** argv);
 		static void mpi_finalize_once();

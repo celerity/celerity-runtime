@@ -8,6 +8,7 @@
 #include "distr_queue.h"
 #include "host_utils.h"
 #include "log.h"
+#include "profiling.h"
 #include "queue.h"
 #include "side_effect.h"
 #include "version.h"

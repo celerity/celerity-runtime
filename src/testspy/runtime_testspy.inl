@@ -20,7 +20,11 @@ node_id runtime_testspy::get_local_nid(const runtime& rt) { return rt.m_impl->m_
 
 size_t runtime_testspy::get_num_nodes(const runtime& rt) { return rt.m_impl->m_num_nodes; }
 
-size_t runtime_testspy::get_num_local_devices(const runtime& rt) { return rt.m_impl->m_num_local_devices; }
+size_t runtime_testspy::get_num_local_devices(const runtime& rt) { return rt.m_impl->m_devices.size(); }
+
+bool runtime_testspy::device_supports_profiling(const runtime& rt, const size_t device) {
+	return rt.m_impl->m_devices.at(device).has(sycl::aspect::queue_profiling);
+}
 
 task_graph& runtime_testspy::get_task_graph(runtime& rt) { return rt.m_impl->m_tdag; }
 
@@ -68,6 +72,7 @@ void runtime_testspy::test_case_enter() {
 	assert(runtime::s_test_mode && !runtime::s_test_active && runtime::s_mpi_initialized && !runtime::has_instance());
 	runtime::s_test_active = true;
 	runtime::s_test_runtime_was_instantiated = false;
+	runtime::s_requested_profiling.reset();
 }
 
 bool runtime_testspy::test_runtime_was_instantiated() {
@@ -78,6 +83,7 @@ bool runtime_testspy::test_runtime_was_instantiated() {
 void runtime_testspy::test_case_exit() {
 	assert(runtime::s_test_mode && runtime::s_test_active);
 	runtime::shutdown();
+	runtime::s_requested_profiling.reset();
 	runtime::s_test_active = false;
 }
 
