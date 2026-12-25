@@ -13,6 +13,7 @@ This release is WIP
 ### Fixed
 
 - Fix a race between the scheduler's final submission and destruction of the executor during runtime shutdown
+- Synchronize task graph pruning with the scheduler and executor to avoid a data race when reclaiming tasks after an epoch or horizon
 
 ### Internal
 

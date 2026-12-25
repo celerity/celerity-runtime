@@ -710,6 +710,12 @@ namespace detail {
 			std::this_thread::sleep_for(std::chrono::milliseconds(10));
 		}
 		CHECK(latest_epoch > task_manager_testspy::initial_epoch_task);
+
+		// Submitting another task prunes the graph without an intervening queue::wait. Observing the applied horizon must
+		// suffice to synchronize the destruction of earlier tasks with their last use by the scheduler and executor.
+		q.submit([](handler& cgh) { cgh.host_task(on_master_node, [] {}); });
+		const auto& tdag = runtime_testspy::get_task_graph(rt);
+		CHECK(graph_testspy::count_nodes_if(tdag, [latest_epoch](const task& tsk) { return tsk.get_id() < latest_epoch; }) == 0);
 	}
 
 	TEST_CASE("Config reads environment variables correctly", "[env-vars][config]") {

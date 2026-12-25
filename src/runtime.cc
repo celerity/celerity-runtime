@@ -520,7 +520,9 @@ namespace detail {
 	void runtime::impl::maybe_prune_task_graph() {
 		require_call_from_application_thread();
 
-		const auto current_epoch = m_latest_epoch_reached.load(std::memory_order_relaxed);
+		// Pair with the executor's release when publishing an epoch. The scheduler's accesses to earlier tasks
+		// precede execution of this epoch and must happen before the application thread destroys those tasks.
+		const auto current_epoch = m_latest_epoch_reached.load(std::memory_order_acquire);
 		if(current_epoch > m_last_epoch_pruned_before) {
 			m_tdag.erase_before_epoch(current_epoch);
 			m_last_epoch_pruned_before = current_epoch;
@@ -597,7 +599,7 @@ namespace detail {
 		assert(m_latest_epoch_reached.load(std::memory_order::relaxed) < horizon_tid); // relaxed: written only by this thread
 
 		if(m_latest_horizon_reached.has_value()) {
-			m_latest_epoch_reached.store(*m_latest_horizon_reached, std::memory_order_relaxed);
+			m_latest_epoch_reached.store(*m_latest_horizon_reached, std::memory_order_release);
 			m_schdlr->notify_epoch_reached(*m_latest_horizon_reached);
 		}
 		m_latest_horizon_reached = horizon_tid;
@@ -608,7 +610,7 @@ namespace detail {
 		assert(!m_latest_horizon_reached || *m_latest_horizon_reached < epoch_tid);
 		assert(epoch_tid == 0 || m_latest_epoch_reached.load(std::memory_order_relaxed) < epoch_tid);
 
-		m_latest_epoch_reached.store(epoch_tid, std::memory_order_relaxed);
+		m_latest_epoch_reached.store(epoch_tid, std::memory_order_release);
 		m_schdlr->notify_epoch_reached(epoch_tid);
 		m_latest_horizon_reached = std::nullopt; // Any non-applied horizon is now behind the epoch and will therefore never become an epoch itself
 	}
