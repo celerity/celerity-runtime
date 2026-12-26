@@ -24,6 +24,17 @@ Other hardware or backend configurations might work, but have not been tested or
 
 ComputeCpp is no longer supported since its discontinuation.
 
+### Multiple Intel Arc A770 GPUs with Level Zero
+
+When two GPUs concurrently copy data to disjoint parts of the same host cache line, some values can remain
+stale even after both copies have completed. For example, a buffer fence that collects data from multiple devices can
+return an incorrect snapshot. We reproduced this with regular command lists in a standalone Level Zero
+program using two Intel Arc A770s, Intel Compute Runtime 24.13.29138.7 and Level Zero 1.17.0.
+
+As a workaround, our DPC++ CI jobs set `UR_L0_USE_IMMEDIATE_COMMANDLISTS=1`. On affected systems, set this
+environment variable before launching your application. Immediate command lists submit operations without
+batching, which can affect performance. Celerity leaves the choice of command list type to the SYCL implementation.
+
 ## MPI Implementations
 
 Even though we primarily test with OpenMPI, Celerity should be compatible with any MPI 2 implementation.
