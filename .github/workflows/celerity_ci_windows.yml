@@ -33,13 +33,17 @@ jobs:
         with:
           arch: x64
 
-      - name: Locate preinstalled LLVM
+      # Visual Studio ships a clang-cl compatible with its STL. The runner's standalone LLVM can lag behind.
+      - name: Select Visual Studio's bundled LLVM
         if: matrix.compiler == 'clang-cl'
         run: |
-          $llvmDir = "C:\Program Files\LLVM"
-          $clangMajor = (Get-ChildItem "$llvmDir\lib\clang").Name
-          clang-cl.exe --version
-          "LIB=$llvmDir\lib\clang\$clangMajor\lib\windows;$env:LIB" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $llvmBin = Join-Path $env:VCINSTALLDIR "Tools\Llvm\x64\bin"
+          $clang = Join-Path $llvmBin "clang-cl.exe"
+          & $clang --version
+          $runtimeDir = & $clang /clang:-print-runtime-dir
+          $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "CLANG_VERSION=$(& $clang /clang:-dumpversion)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "LIB=$runtimeDir;$env:LIB" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "EXTRA_LINKER_FLAGS=clang_rt.builtins-x86_64.lib" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Locate preinstalled vcpkg
@@ -53,7 +57,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.BOOST_PREFIX_PATH }}
-          key: windows-vcpkg-boost-context-${{ env.VCPKG_COMMIT }}
+          key: windows-vcpkg-boost-context-${{ env.VCPKG_COMMIT }}-${{ env.VCToolsVersion }}
 
       - name: Build Boost.Context via vcpkg
         if: steps.cache-boost.outputs.cache-hit != 'true'
@@ -69,7 +73,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.SIMSYCL_INSTALL_DIR }}
-          key: windows-simsycl-${{ matrix.compiler }}-${{ matrix.build_type }}-${{ env.SIMSYCL_COMMIT }}
+          key: windows-simsycl-${{ matrix.compiler }}-${{ env.CLANG_VERSION }}-${{ env.VCToolsVersion }}-${{ env.VCPKG_COMMIT }}-${{ matrix.build_type }}-${{ env.SIMSYCL_COMMIT }}
 
       - name: Clone SimSYCL
         if: steps.cache-simsycl.outputs.cache-hit != 'true'
