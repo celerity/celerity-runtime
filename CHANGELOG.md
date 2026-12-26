@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic
 Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [WIP]
+
+This release is WIP
+
+### Added
+
+- Add experimental [submission profiling](docs/profiling.md). Call `experimental::enable_profiling()` on all nodes
+  before runtime initialization to obtain a `local_event` from `queue::submit` with scheduling, transfer and execution
+  timestamps. Use `experimental::aggregate_event` or `experimental::aggregate_events` to collect timings across nodes
+
+### Changed
+
+- Attempting to re-initialize the runtime after `runtime::shutdown()` now throws `std::logic_error`, including in builds without MPI
+
+### Fixed
+
+- Fix a race between the scheduler's final submission and destruction of the executor during runtime shutdown
+- Synchronize task graph pruning with the scheduler and executor to avoid a data race when reclaiming tasks after an epoch or horizon
+- Allow all nodes to retry initialization if device selection fails on every node. 
+  Keep MPI initialized until shutdown or normal application exit
+- Skip native timings on devices without SYCL queue profiling support or when a diagnostic query fails, 
+  and avoid reporting Tracy throughput for zero-duration operations
+
+### Internal
+
+- Check mock allocations on the test thread and keep verification data alive for asynchronous tasks in the system benchmarks
+
 ## [0.7.1] - 2026-09-02
 
 This minor release focuses mainly on compatibility with Windows including some longstanding bugfixes as drive by.

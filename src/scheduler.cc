@@ -9,6 +9,7 @@
 #include "print_utils_internal.h"
 #include "ranges.h"
 #include "recorders.h"
+#include "submission_profile.h"
 #include "testspy/scheduler_testspy.h"
 #include "tracy.h"
 #include "types.h"
@@ -18,6 +19,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <deque>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -32,10 +34,17 @@ namespace celerity::detail::scheduler_detail {
 
 struct event_task_available {
 	const task* tsk;
+	// Avoid tracking instructions if the application has already discarded its event when the scheduler picks up the task.
+	std::weak_ptr<submission_profile> profile;
 };
 struct event_command_available {
 	const command* cmd;
 	std::optional<instruction_graph_generator::scheduling_hint> hint;
+	std::shared_ptr<submission_profile> profile;
+	bool last_for_profile;
+};
+struct event_empty_profile {
+	std::shared_ptr<submission_profile> profile;
 };
 struct event_buffer_created {
 	buffer_id bid;
@@ -78,8 +87,8 @@ class task_queue {
 		if(m_local_queue.empty()) {
 			// We can frequently suspend / resume the scheduler thread without adding latency as long as the executor remains busy
 			m_global_queue.wait_while_empty();
-			const auto& batch = m_global_queue.pop_all();
-			m_local_queue.insert(m_local_queue.end(), batch.begin(), batch.end());
+			auto& batch = m_global_queue.pop_all();
+			m_local_queue.insert(m_local_queue.end(), std::make_move_iterator(batch.begin()), std::make_move_iterator(batch.end()));
 			assert(!m_local_queue.empty());
 		}
 		auto evt = std::move(m_local_queue.front());
@@ -95,8 +104,8 @@ class task_queue {
 };
 
 /// An event originating from command_graph_generator, or forwarded from the task_queue because it requires in-order processing with commands.
-using command_event = std::variant<event_command_available, event_buffer_debug_name_changed, event_buffer_destroyed, event_host_object_destroyed,
-    event_flush_commands, event_set_lookahead>;
+using command_event = std::variant<event_command_available, event_empty_profile, event_buffer_debug_name_changed, event_buffer_destroyed,
+    event_host_object_destroyed, event_flush_commands, event_set_lookahead>;
 
 class command_queue {
   public:
@@ -176,8 +185,9 @@ struct scheduler_impl {
 	scheduler_impl& operator=(const scheduler_impl&) = delete;
 	scheduler_impl& operator=(scheduler_impl&&) = delete;
 
-	~scheduler_impl();
+	~scheduler_impl() { join(); }
 
+	void join();
 	void process_task_queue_event(const task_event& evt);
 	void process_command_queue_event(const command_event& evt);
 
@@ -192,8 +202,8 @@ scheduler_impl::scheduler_impl(const bool start_thread, const size_t num_nodes, 
 	if(start_thread) { thread = std::thread(&scheduler_impl::thread_main, this); }
 }
 
-scheduler_impl::~scheduler_impl() {
-	// schedule() will exit as soon as it has processed the shutdown epoch
+void scheduler_impl::join() {
+	// scheduling_loop() exits as soon as it has processed the completion of the shutdown epoch.
 	if(thread.joinable()) { thread.join(); }
 }
 
@@ -205,21 +215,29 @@ void scheduler_impl::process_task_queue_event(const task_event& evt) {
 		    assert(e.tsk != nullptr);
 		    auto& tsk = *e.tsk;
 
+		    const auto profile = e.profile.lock();
+		    if(profile) { profile->data.command_build_begin = profile->mapping.now(); }
 		    const auto commands = [&] {
 			    CELERITY_DETAIL_TRACY_ZONE_SCOPED_V("scheduler::build_task", scheduler_build_task, "T{} build", tsk.get_id());
 			    CELERITY_DETAIL_TRACY_ZONE_TEXT(utils::make_task_debug_label(tsk.get_type(), tsk.get_id(), tsk.get_debug_name()));
 			    return cggen.build_task(tsk);
 		    }(); // IIFE
+		    if(profile) {
+			    profile->data.command_build_end = profile->mapping.now();
+			    // An entirely remote task still needs a local completion. Keep it behind earlier commands so a blocking query cannot
+			    // return with a send needed by another node still held in lookahead.
+			    if(commands.empty()) { command_queue.push(event_empty_profile{profile}); }
+		    }
 
 		    for(const auto cmd : commands) {
-			    // If there are multiple commands, the shutdown epoch must come last. m_iggen.delegate must be considered dangling after receiving
-			    // the corresponding instruction, as runtime will begin destroying the executor after it has observed the epoch to be reached.
+			    // If there are multiple commands, the shutdown epoch must come last. The executor stops accepting submissions as soon as it
+			    // reaches the corresponding instruction.
 			    assert(!shutdown_epoch_created);
 			    if(tsk.get_type() == task_type::epoch && tsk.get_epoch_action() == epoch_action::shutdown) { shutdown_epoch_created = tsk.get_id(); }
 
 			    std::optional<instruction_graph_generator::scheduling_hint> hint;
 			    if(lookahead != experimental::lookahead::none) { hint = iggen.anticipate(*cmd); }
-			    command_queue.push(event_command_available{cmd, hint});
+			    command_queue.push(event_command_available{cmd, hint, profile, profile && cmd == commands.back()});
 		    }
 	    },
 	    [&](const event_buffer_created& e) {
@@ -264,7 +282,7 @@ void scheduler_impl::process_task_queue_event(const task_event& evt) {
 		    cdag.erase_before_epoch(e.tid);
 		    idag.erase_before_epoch(e.tid);
 
-		    // The scheduler will receive the shutdown-epoch completion event via the runtime even if executor destruction has already begun.
+		    // The scheduler receives the shutdown-epoch completion event via the runtime, which joins the scheduler before destroying the executor.
 		    assert(!shutdown_epoch_reached);
 		    if(shutdown_epoch_created && e.tid == *shutdown_epoch_created) { shutdown_epoch_reached = true; }
 	    },
@@ -285,8 +303,9 @@ void scheduler_impl::process_command_queue_event(const command_event& evt) {
 	    [&](const event_command_available& e) {
 		    CELERITY_DETAIL_TRACY_ZONE_SCOPED_V("scheduler::compile_command", scheduler_compile_command, "C{} compile", e.cmd->get_id());
 		    CELERITY_DETAIL_TRACY_ZONE_TEXT("{}", print_command_type(*e.cmd));
-		    iggen.compile(*e.cmd);
+		    iggen.compile(*e.cmd, e.profile, e.last_for_profile);
 	    },
+	    [&](const event_empty_profile& e) { dlg->flush({}, {e.profile, true}); },
 	    [&](const event_buffer_debug_name_changed& e) {
 		    CELERITY_DETAIL_TRACY_ZONE_SCOPED_V("scheduler::buffer_name_changed", scheduler_buffer_name_changed, "B{} set name", e.bid);
 		    iggen.notify_buffer_debug_name_changed(e.bid, e.debug_name);
@@ -324,6 +343,12 @@ void scheduler_impl::scheduling_loop() {
 		while(command_queue.should_dequeue(lookahead)) {
 			process_command_queue_event(command_queue.pop());
 		}
+		// The shutdown epoch drains the command queue. Keep the delegate until the final flush, then suppress idle and busy
+		// notifications while waiting for the executor to report completion of the epoch.
+		if(shutdown_epoch_created) {
+			assert(command_queue.empty());
+			dlg = nullptr;
+		}
 	}
 	assert(task_queue.empty());
 	assert(command_queue.empty());
@@ -346,7 +371,9 @@ scheduler::scheduler(const size_t num_nodes, const node_id local_node_id, const 
 
 scheduler::~scheduler() = default;
 
-void scheduler::notify_task_created(const task* const tsk) { m_impl->task_queue.push(event_task_available{tsk}); }
+void scheduler::notify_task_created(const task* const tsk, const std::shared_ptr<submission_profile>& profile) {
+	m_impl->task_queue.push(event_task_available{tsk, profile});
+}
 
 void scheduler::notify_buffer_created(
     const buffer_id bid, const range<3>& range, const size_t elem_size, const size_t elem_align, const allocation_id user_allocation_id) {
@@ -370,6 +397,8 @@ void scheduler::notify_epoch_reached(const task_id tid) { m_impl->task_queue.pus
 void scheduler::set_lookahead(const experimental::lookahead lookahead) { m_impl->task_queue.push(event_set_lookahead{lookahead}); }
 
 void scheduler::flush_commands() { m_impl->task_queue.push(event_flush_commands{}); }
+
+void scheduler::join() { m_impl->join(); }
 
 } // namespace celerity::detail
 

@@ -420,6 +420,11 @@ namespace test_utils {
 	template <int>
 	struct runtime_fixture_dims : test_utils::runtime_fixture {};
 
+	// Only tests that request submission profiling can encounter devices without native timestamps.
+	struct profiling_fixture : runtime_fixture {
+		profiling_fixture();
+	};
+
 	class sycl_queue_fixture {
 	  public:
 		sycl_queue_fixture() {

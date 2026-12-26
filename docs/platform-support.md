@@ -24,6 +24,17 @@ Other hardware or backend configurations might work, but have not been tested or
 
 ComputeCpp is no longer supported since its discontinuation.
 
+### Multiple Intel Arc A770 GPUs with Level Zero
+
+When two GPUs concurrently copy data to disjoint parts of the same host cache line, some values can remain
+stale even after both copies have completed. For example, a buffer fence that collects data from multiple devices can
+return an incorrect snapshot. We reproduced this with regular command lists in a standalone Level Zero
+program using two Intel Arc A770s, Intel Compute Runtime 24.13.29138.7 and Level Zero 1.17.0.
+
+As a workaround, our DPC++ CI jobs set `UR_L0_USE_IMMEDIATE_COMMANDLISTS=1`. On affected systems, set this
+environment variable before launching your application. Immediate command lists submit operations without
+batching, which can affect performance. Celerity leaves the choice of command list type to the SYCL implementation.
+
 ## MPI Implementations
 
 Even though we primarily test with OpenMPI, Celerity should be compatible with any MPI 2 implementation.
@@ -45,7 +56,7 @@ Those are (CRT = Intel Compute Runtime, L0 = oneAPI Level Zero):
 | AdaptiveCpp | [`v24.06.0`](https://github.com/AdaptiveCpp/AdaptiveCpp/tree/v24.06.0) (Clang 14.0, CUDA 11.8.0)   | Ubuntu 22.04 | NVIDIA RTX 2070 | Debug, Release |
 | AdaptiveCpp | [`HEAD`](https://github.com/AdaptiveCpp/AdaptiveCpp) (Clang 18.0, CUDA 12.5.0)\*                   | Ubuntu 24.04 | NVIDIA RTX 2070 | Debug, Release |
 | SimSYCL     | [`HEAD`](https://github.com/celerity/SimSYCL) (GCC 13.2)                                           | Ubuntu 24.04 | (None)          | Debug, Release |
-| SimSYCL     | [`HEAD`](https://github.com/celerity/SimSYCL) (Clang 20.1.8)                                       | Windows      | (None)          | Debug, Release |
+| SimSYCL     | [`HEAD`](https://github.com/celerity/SimSYCL) (Clang 22.1.3 bundled with Visual Studio)            | Windows      | (None)          | Debug, Release |
 
 \* currently requires a patch for an illegal macro definition in CUDA:
 

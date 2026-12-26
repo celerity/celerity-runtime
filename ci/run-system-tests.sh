@@ -25,3 +25,10 @@ for e in "${!SYSTEM_TESTS[@]}"; do
         mpirun --bind-to none -n ${n} bash /root/capture-backtrace.sh "$CMD" || exit 1
     done
 done
+
+for mode in exit shutdown retry; do
+    cmd=(bash /root/capture-backtrace.sh ./test/system/runtime_startup "$mode")
+    mpirun --bind-to none -n 2 "${cmd[@]}" || exit 1
+    # Give the two ranks different startup options before either has initialized MPI.
+    mpirun --bind-to none -n 1 "${cmd[@]}" on : -n 1 "${cmd[@]}" off || exit 1
+done

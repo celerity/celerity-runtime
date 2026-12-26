@@ -63,7 +63,7 @@ class thread_queue {
 	/// The object passed through std::future from queue thread to owner thread
 	struct completion {
 		void* result = nullptr;
-		std::optional<std::chrono::nanoseconds> execution_time;
+		std::optional<host_time_interval> execution;
 	};
 
 	struct job {
@@ -93,10 +93,17 @@ class thread_queue {
 			return completed->result;
 		}
 
-		std::optional<std::chrono::nanoseconds> get_native_execution_time() override {
+		std::optional<host_time_interval> get_host_execution_interval() override {
 			const auto completed = get_completed();
 			assert(completed);
-			return completed->execution_time;
+			return completed->execution;
+		}
+
+		std::optional<std::chrono::nanoseconds> get_native_execution_time() override {
+			if(const auto interval = get_host_execution_interval()) {
+				return std::chrono::duration_cast<std::chrono::nanoseconds>(interval->end - interval->begin);
+			}
+			return std::nullopt;
 		}
 
 	  private:
@@ -131,7 +138,7 @@ class thread_queue {
 
 			if(enable_profiling) {
 				const auto end = std::chrono::steady_clock::now();
-				completion.execution_time = std::chrono::duration_cast<std::chrono::nanoseconds>(end - start);
+				completion.execution = host_time_interval{start, end};
 			}
 			job.promise.set_value(completion);
 		}

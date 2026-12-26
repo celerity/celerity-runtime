@@ -259,7 +259,7 @@ class cdag_test_context final : private task_manager::delegate {
 	cdag_test_context& operator=(const cdag_test_context&) = delete;
 	cdag_test_context& operator=(cdag_test_context&&) = delete;
 
-	void task_created(const task* tsk) override {
+	void task_created(const task* tsk, const std::shared_ptr<submission_profile>& /* profile */) override {
 		for(auto& cggen : m_cggens) {
 			cggen->build_task(*tsk);
 		}

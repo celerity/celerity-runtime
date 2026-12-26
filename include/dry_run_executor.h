@@ -33,7 +33,7 @@ class dry_run_executor final : public executor {
 	void track_host_object_instance(host_object_id hoid, std::unique_ptr<host_object_instance> instance) override;
 	void track_reducer(reduction_id rid, std::unique_ptr<reducer> reducer) override;
 
-	void submit(std::vector<const instruction*> instructions, std::vector<outbound_pilot> pilots) override;
+	void submit(instruction_batch batch, batch_profile profile) override;
 
 	void notify_scheduler_idle(bool is_idle) override;
 
@@ -42,7 +42,11 @@ class dry_run_executor final : public executor {
 
   private:
 	using host_object_transfer = std::pair<host_object_id, std::unique_ptr<host_object_instance>>;
-	using submission = std::variant<std::vector<const instruction*>, host_object_transfer>;
+	struct profiled_batch {
+		std::vector<const instruction*> instructions;
+		batch_profile profile;
+	};
+	using submission = std::variant<std::vector<const instruction*>, profiled_batch, host_object_transfer>;
 
 	double_buffered_queue<submission> m_submission_queue;
 	std::thread m_thread;

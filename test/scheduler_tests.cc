@@ -298,7 +298,7 @@ TEST_CASE("scheduler reports idle and busy phases") { //
 		enum class state { idle, busy };
 		std::vector<state> state_transitions; // unprotected, don't access until shutdown epoch has been reached
 
-		void flush(std::vector<const instruction*> instructions, std::vector<outbound_pilot> pilots) override {
+		void flush(instruction_batch /* batch */, batch_profile /* profile */) override {
 			// We abuse the flush callback to control how quickly the scheduler can process events
 			while(delay_flush) {}
 			flush_count++;
@@ -344,19 +344,20 @@ TEST_CASE("scheduler reports idle and busy phases") { //
 	test_utils::wait_until([&] { return dlg.idle_count == 2; });
 	CHECK(dlg.busy_count == 2);
 
+	const auto flushes_before_shutdown = dlg.flush_count.load();
 	const auto shutdown_epoch = task::make_epoch(next_task_id++, epoch_action::shutdown, nullptr);
 	schdlr->notify_task_created(shutdown_epoch.get());
-	test_utils::wait_until([&] { return dlg.idle_count == 3; });
-	CHECK(dlg.busy_count == 3);
+	test_utils::wait_until([&] { return dlg.flush_count > flushes_before_shutdown; });
 
-	// After shutting down the scheduler remains "busy"; we could special-case this but there is no point, since the executor will already be destroyed
+	// After shutting down the scheduler remains "busy". The executor accepts no more notifications after the shutdown epoch.
 	schdlr->notify_epoch_reached(shutdown_epoch->get_id());
-	schdlr.reset(); // destroy scheduler
-	CHECK(dlg.idle_count == 3);
-	CHECK(dlg.busy_count == 4);
+	schdlr->join();
+	CHECK(dlg.idle_count == 2);
+	CHECK(dlg.busy_count == 3);
 
 	// With all said and done we can now safely inspect the state transition order
 	CHECK(dlg.state_transitions
-	      == std::vector<test_delegate::state>({test_delegate::state::busy, test_delegate::state::idle, test_delegate::state::busy, test_delegate::state::idle,
-	          test_delegate::state::busy, test_delegate::state::idle, test_delegate::state::busy}));
+	      == std::vector<test_delegate::state>(
+	          {test_delegate::state::busy, test_delegate::state::idle, test_delegate::state::busy, test_delegate::state::idle, test_delegate::state::busy}));
+	schdlr.reset(); // destroy scheduler and its graphs before the tasks
 }

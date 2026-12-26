@@ -18,6 +18,7 @@ struct runtime_testspy {
 	static node_id get_local_nid(const runtime& rt);
 	static size_t get_num_nodes(const runtime& rt);
 	static size_t get_num_local_devices(const runtime& rt);
+	static bool device_supports_profiling(const runtime& rt, size_t device);
 
 	static task_graph& get_task_graph(runtime& rt);
 	static task_manager& get_task_manager(runtime& rt);

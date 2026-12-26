@@ -5,6 +5,7 @@
 #include "log.h"
 #include "named_threads.h"
 #include "pilot.h"
+#include "submission_profile.h"
 
 namespace celerity::detail {
 
@@ -26,9 +27,13 @@ void dry_run_executor::track_reducer(reduction_id rid, std::unique_ptr<reducer> 
 	(void)reducer; // destroy immediately
 }
 
-void dry_run_executor::submit(std::vector<const instruction*> instructions, std::vector<outbound_pilot> pilots) {
-	m_submission_queue.push(std::move(instructions));
-	(void)pilots; // ignore;
+void dry_run_executor::submit(instruction_batch batch, batch_profile profile) {
+	// Ignore outbound pilots. A dry run simulates a single node's work without communicating with its peers.
+	if(profile.profile) {
+		m_submission_queue.push(profiled_batch{std::move(batch.instructions), std::move(profile)});
+	} else {
+		m_submission_queue.push(std::move(batch.instructions));
+	}
 }
 
 void dry_run_executor::notify_scheduler_idle(const bool is_idle) {
@@ -80,6 +85,14 @@ void dry_run_executor::thread_main(executor::delegate* const dlg) {
 				    for(const auto instr : instrs) {
 					    issue(instr);
 				    }
+			    },
+			    [&](profiled_batch& batch) {
+				    for(const auto instr : batch.instructions) {
+					    issue(instr);
+				    }
+				    // Nothing executes in a dry run, so a submission completes once it has been scheduled entirely.
+				    batch.profile.profile->all_batches_received = batch.profile.last;
+				    batch.profile.profile->complete_if_ready();
 			    },
 			    [&](host_object_transfer& hot) { //
 				    host_object_instances.insert(std::move(hot));

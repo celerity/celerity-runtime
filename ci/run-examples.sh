@@ -21,8 +21,10 @@ EXAMPLES=(
     "wave_sim"
     "syncing"
     "reduction"
+    "profiling"
 )
 IS_OPTIONAL=(
+    ""
     ""
     ""
     ""
@@ -37,6 +39,7 @@ PARAMS=(
     "-T 15 --dt 0.5 --sample-rate 2"
     ""
     "$CONV_IMG"
+    ""
 )
 ARTIFACTS=(
     ""
@@ -45,6 +48,7 @@ ARTIFACTS=(
     "wave_sim_result.bin"
     ""
     "output.jpg"
+    ""
 )
 
 EXAMPLES_DIR="$(pwd)"

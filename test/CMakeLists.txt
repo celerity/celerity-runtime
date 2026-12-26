@@ -56,6 +56,7 @@ set(TEST_TARGETS
   out_of_order_engine_tests
   print_graph_tests
   print_utils_tests
+  profiling_tests
   region_map_tests
   range_tests
   range_mapper_tests
@@ -115,9 +116,7 @@ add_executable(benchmarks dag_benchmarks.cc grid_benchmarks.cc system_benchmarks
 target_link_libraries(benchmarks PRIVATE test_main)
 set_test_target_parameters(benchmarks dag_benchmarks.cc grid_benchmarks.cc system_benchmarks.cc)
 
-if(CELERITY_ENABLE_MPI)
-  add_subdirectory(system)
-endif()
+add_subdirectory(system)
 
 if(CELERITY_DETAIL_INTEGRATION_TESTING)
   add_subdirectory(integration)

@@ -5,6 +5,7 @@
 #include "fence.h"
 #include "handler.h"
 #include "host_object.h"
+#include "profiling.h"
 #include "ranges.h"
 #include "runtime.h"
 #include "tracy.h"
@@ -12,6 +13,7 @@
 
 #include <future>
 #include <memory>
+#include <utility>
 
 
 namespace celerity::detail {
@@ -33,13 +35,20 @@ class queue {
 	queue() : m_tracker(std::make_shared<tracker>()) {}
 
 	/// Submits a command group to the queue.
+	///
+	/// If `experimental::enable_profiling` was called before the runtime started, the returned `experimental::local_event` provides
+	/// timestamps for this submission on the calling node. Use `experimental::aggregate_event` to collect them across nodes.
+	/// Otherwise the event is empty. Ignoring the return value or destroying the event does not wait for execution.
 	template <typename CGF>
-	void submit(CGF&& cgf) { // NOLINT(readability-convert-member-functions-to-static)
+	experimental::local_event submit(CGF&& cgf) { // NOLINT(readability-convert-member-functions-to-static)
 		// (Note while this function could be made static, it must not be! Otherwise we can't be sure the runtime has been initialized.)
 		CELERITY_DETAIL_TRACY_ZONE_SCOPED("queue::submit", queue_submit);
+		auto& rt = detail::runtime::get_instance();
+		auto profile = rt.begin_profiling(); // null unless the runtime profiles submissions
 		auto cg = detail::invoke_command_group_function(std::forward<CGF>(cgf));
-		[[maybe_unused]] const auto tid = detail::runtime::get_instance().submit(std::move(cg));
+		[[maybe_unused]] const auto tid = rt.submit(std::move(cg), profile);
 		CELERITY_DETAIL_TRACY_ZONE_NAME("T{} submit", tid);
+		return experimental::local_event(std::move(profile));
 	}
 
 	/// Waits for all tasks submitted to the queue to complete.
@@ -91,7 +100,7 @@ class queue {
 	}
 
   private:
-	/// A `tacker` instance is shared by all copies of this `queue` via a `std::shared_ptr` to implement (SYCL) reference semantics.
+	/// A `tracker` instance is shared by all copies of this `queue` via a `std::shared_ptr` to implement (SYCL) reference semantics.
 	/// It notifies the runtime of queue creation and destruction, which might trigger runtime initialization if it is the first such object.
 	struct tracker {
 		tracker() {

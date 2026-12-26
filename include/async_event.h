@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <type_traits>
@@ -9,6 +10,24 @@
 
 
 namespace celerity::detail {
+
+/// Interval on the host's steady clock, sampled on the thread performing the timed operation.
+struct host_time_interval {
+	std::chrono::steady_clock::time_point begin;
+	std::chrono::steady_clock::time_point end;
+};
+
+/// Host-side submission interval and unmodified SYCL profiling counters for a single kernel launch.
+struct kernel_timestamps {
+	struct device_times {
+		uint64_t command_submit;
+		uint64_t command_start;
+		uint64_t command_end;
+	};
+
+	host_time_interval submission;
+	std::optional<device_times> device; ///< Empty if the device does not provide SYCL profiling information.
+};
 
 /// Abstract base class for `async_event` implementations.
 class async_event_impl {
@@ -28,8 +47,15 @@ class async_event_impl {
 	/// void* return type on async_event_impl is somewhat leaky, but we don't gain much by wrapping it in a std::any.
 	virtual void* get_result() { return nullptr; }
 
-	/// Returns the time execution time as measured if profiling was enabled in the issuing component. Requires `is_complete()` to be true.
+	/// Returns the execution time as measured if profiling was enabled in the issuing component. Requires `is_complete()` to be true.
 	virtual std::optional<std::chrono::nanoseconds> get_native_execution_time() { return std::nullopt; }
+
+	/// Returns the time spent executing a profiled host task on its worker thread. Requires `is_complete()` to be true.
+	virtual std::optional<host_time_interval> get_host_execution_interval() { return std::nullopt; }
+
+	/// Returns the timestamps of a profiled kernel. Requires `is_complete()` to be true. Native queries can throw, so only
+	/// the application may request these timestamps directly. The executor uses `get_native_execution_time` for diagnostics.
+	virtual std::optional<kernel_timestamps> get_kernel_timestamps() { return std::nullopt; }
 };
 
 /// `async_event` implementation that is immediately complete. Used to report synchronous completion of some operations within an otherwise asynchronous
@@ -51,6 +77,9 @@ class [[nodiscard]] async_event {
 	async_event() = default;
 	async_event(std::unique_ptr<async_event_impl> impl) noexcept : m_impl(std::move(impl)) {}
 
+	/// False for a default-constructed event, which cannot be queried.
+	bool is_valid() const { return m_impl != nullptr; }
+
 	/// Polls the underlying event operation to check if it has completed. This function is cheap to call repeatedly.
 	bool is_complete() const {
 		assert(m_impl != nullptr);
@@ -62,9 +91,22 @@ class [[nodiscard]] async_event {
 		return m_impl->get_result();
 	}
 
-	std::optional<std::chrono::nanoseconds> get_native_execution_time() const {
+	/// Best-effort timing for trace logging and Tracy. A failed diagnostic must not unwind the executor thread.
+	/// Profile readers retrieve kernel timings, including any query error, through `get_kernel_timestamps()`.
+	std::optional<std::chrono::nanoseconds> get_native_execution_time() const noexcept {
 		assert(m_impl != nullptr);
-		return m_impl->get_native_execution_time();
+		try {
+			return m_impl->get_native_execution_time();
+		} catch(...) { return std::nullopt; }
+	}
+
+	std::optional<host_time_interval> get_host_execution_interval() const {
+		assert(m_impl != nullptr);
+		return m_impl->get_host_execution_interval();
+	}
+	std::optional<kernel_timestamps> get_kernel_timestamps() const {
+		assert(m_impl != nullptr);
+		return m_impl->get_kernel_timestamps();
 	}
 
   private:

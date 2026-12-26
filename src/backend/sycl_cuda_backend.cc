@@ -229,7 +229,7 @@ async_event sycl_cuda_backend::enqueue_device_copy(device_id device, size_t devi
 {
 	return enqueue_device_work(device, device_lane, [=, this](sycl::queue& queue) {
 		return sycl_backend_detail::nd_copy_device_cuda(
-		    queue, source_base, dest_base, source_layout, dest_layout, copy_region, elem_size, is_profiling_enabled());
+		    queue, source_base, dest_base, source_layout, dest_layout, copy_region, elem_size, is_profiling_enabled(device));
 	});
 }
 

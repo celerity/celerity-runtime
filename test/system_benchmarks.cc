@@ -10,6 +10,9 @@
 using namespace celerity;
 using fixture = test_utils::runtime_fixture;
 
+// Scalar buffers reference their initializer until destruction. Keep it alive across the asynchronous verification tasks.
+constexpr bool initial_success = true;
+
 // This benchmark represents a set of parallel tasks working independently on a shared buffer
 
 void run_indep_task_benchmark(const size_t num_tasks) {
@@ -49,7 +52,7 @@ void run_indep_task_benchmark(const size_t num_tasks) {
 	};
 
 	// check result
-	buffer<bool, 0> success_buffer = true;
+	buffer<bool, 0> success_buffer = initial_success;
 	queue.submit([&](handler& cgh) {
 		accessor r{buff_a, cgh, access::all{}, read_only_host_task};
 		accessor succ{success_buffer, cgh, access::all{}, write_only_host_task};
@@ -125,7 +128,7 @@ void run_stencil_benchmark(const size_t num_iter, const bool split2d, const size
 	};
 
 	// check result
-	buffer<bool, 0> success_buffer = true;
+	buffer<bool, 0> success_buffer = initial_success;
 	queue.submit([&](handler& cgh) {
 		accessor r{buffer_a, cgh, access::all{}, read_only_host_task};
 		accessor succ{success_buffer, cgh, access::all{}, write_only_host_task};
@@ -174,7 +177,7 @@ void run_rsim_benchmark(const size_t n_tris, const size_t num_iter) {
 	std::vector<float> rad_data(n_tris * num_iter, 0.f);
 
 	// buffer for storing the verification result
-	buffer<bool, 0> success_buffer = true;
+	buffer<bool, 0> success_buffer = initial_success;
 
 	auto benchmark_run = [&](const bool perform_verification) {
 		// rad buffer allocation and initialization

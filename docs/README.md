@@ -13,8 +13,9 @@
 1. [Range Mappers](range-mappers.md)
 2. [Host Tasks](host-tasks.md)
 3. [Reductions](reductions.md)
-4. [Common Pitfalls](pitfalls.md)
-5. [Issues & Limitations](issues-and-limitations.md)
+4. [Profiling queue submissions](profiling.md)
+5. [Common Pitfalls](pitfalls.md)
+6. [Issues & Limitations](issues-and-limitations.md)
 
 ## Celerity In-Depth
 

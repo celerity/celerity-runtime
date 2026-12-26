@@ -8,6 +8,7 @@
 #include "distr_queue.h"
 #include "host_utils.h"
 #include "log.h"
+#include "profiling.h"
 #include "queue.h"
 #include "side_effect.h"
 #include "version.h"
@@ -18,6 +19,9 @@ namespace runtime {
 
 	/**
 	 * @brief Initializes the Celerity runtime.
+	 *
+	 * If device selection fails on every node, all nodes can retry initialization before calling `shutdown`. Any MPI session
+	 * started by Celerity remains active until shutdown or application exit.
 	 */
 	inline void init(int* argc, char** argv[]) { detail::runtime::init(argc, argv, detail::auto_select_devices{}); }
 
@@ -41,7 +45,9 @@ namespace runtime {
 	 * @brief Manually shuts down the Celerity runtime if it has previously been initialized.
 	 *
 	 * No Celerity object (buffer, queue or host_object) must be live when calling this function, and the runtime cannot be re-initialized afterwards.
+	 * Attempting to re-initialize a runtime that has been shut down throws `std::logic_error`, even when built without MPI.
 	 *
+	 * This also finalizes MPI if Celerity initialized it but runtime initialization subsequently failed.
 	 * Shutdown is also performed automatically on application exit.
 	 */
 	inline void shutdown() { detail::runtime::shutdown(); }

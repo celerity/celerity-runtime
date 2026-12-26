@@ -14,12 +14,14 @@ which means that typos in environment variable names or invalid values will be d
 
 ## Environment Variables for Debugging and Profiling
 
+To obtain per-submission timings in your application, enable [submission profiling](profiling.md) before the runtime starts.
+
 The following environment variables can be used to control Celerity's runtime behaviour,
 specifically in development, debugging, and profiling scenarios:
 | Option | Values | Description |
 | --- | --- | --- |
 | `CELERITY_LOG_LEVEL` | `trace`, `debug`, `info`, `warn`, `err`, `critical`, `off` | Controls the logging output level. |
-| `CELERITY_PROFILE_KERNEL` | `on`, `off` | Controls whether SYCL queue profiling information should be queried. This typically incurs additional overhead for each kernel launch. |
+| `CELERITY_PROFILE_KERNEL` | `on`, `off` | Controls backend timing for diagnostics. Defaults to `on` with full Tracy instrumentation and `off` otherwise. This can add overhead per kernel launch. Setting it to `off` still allows profiling requested by `experimental::enable_profiling()`. |
 | `CELERITY_PRINT_GRAPHS` | `on`, `off` | Controls whether task, command and instruction graphs are logged in Graphviz format at the end of execution (requires log level `info` or higher). Note that these can quickly become quite large, even for small applications. |
 | `CELERITY_DRY_RUN_NODES` | *number* | Simulates a run with the given number of nodes without actually executing any instructions (allocations, kernels, host tasks, etc). Useful for investigating performance characteristics of the runtime itself. |
 | `CELERITY_TRACY` | `off`, `fast`, `full` | Controls the Tracy profiler integration. Set to `off` to disable, `fast` for light integration with little runtime overhead, and `full` for integration with extensive performance debug information included in the trace. Only available if integration was enabled enabled at build time through the CMake option `-DCELERITY_TRACY_SUPPORT=ON`.

@@ -15,6 +15,7 @@
 #include "reduction.h"
 #include "region_map.h"
 #include "split.h"
+#include "submission_profile.h"
 #include "system_info.h"
 #include "task.h"
 #include "tracy.h"
@@ -595,7 +596,7 @@ class generator_impl {
 	void notify_host_object_created(host_object_id hoid, bool owns_instance);
 	void notify_host_object_destroyed(host_object_id hoid);
 	instruction_graph_generator::scheduling_hint anticipate(const command& cmd);
-	void compile(const command& cmd);
+	void compile(const command& cmd, const std::shared_ptr<submission_profile>& profile, bool last_for_profile);
 
   private:
 	inline static const box<3> scalar_reduction_box{zeros, ones};
@@ -742,7 +743,7 @@ class generator_impl {
 
 	/// Passes all instructions and outbound pilots that have been accumulated in `batch` to the delegate (if any). Called after compiling a command, creating
 	/// or destroying a buffer or host object, and also in our constructor for the creation of the initial epoch.
-	void flush_batch(batch&& batch);
+	void flush_batch(batch&& batch, const std::shared_ptr<submission_profile>& profile = {}, bool last_for_profile = false);
 
 	std::string print_buffer_debug_label(buffer_id bid) const;
 };
@@ -2296,7 +2297,8 @@ void generator_impl::compile_epoch_command(batch& command_batch, const epoch_com
 	}
 }
 
-void generator_impl::flush_batch(batch&& batch) { // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved) we do move the members of `batch`
+// NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved) we do move the members of `batch`
+void generator_impl::flush_batch(batch&& batch, const std::shared_ptr<submission_profile>& profile, const bool last_for_profile) {
 	// sanity check: every instruction except the initial epoch must be temporally anchored through at least one dependency
 	assert(std::all_of(batch.generated_instructions.begin(), batch.generated_instructions.end(),
 	    [](const auto instr) { return instr->get_id() == 0 || !instr->get_dependencies().empty(); }));
@@ -2308,8 +2310,8 @@ void generator_impl::flush_batch(batch&& batch) { // NOLINT(cppcoreguidelines-rv
 		    m_recorder->get_graph_nodes().begin(), m_recorder->get_graph_nodes().end(), [=](const auto& rec) { return rec->id == instr->get_id(); });
 	}));
 
-	if(m_delegate != nullptr && (!batch.generated_instructions.empty() || !batch.generated_pilots.empty())) {
-		m_delegate->flush(std::move(batch.generated_instructions), std::move(batch.generated_pilots));
+	if(m_delegate != nullptr && (!batch.generated_instructions.empty() || !batch.generated_pilots.empty() || last_for_profile)) {
+		m_delegate->flush({std::move(batch.generated_instructions), std::move(batch.generated_pilots)}, {profile, last_for_profile});
 	}
 
 #ifndef NDEBUG // ~batch() checks if it has been flushed, which we want to acknowledge even if m_delegate == nullptr
@@ -2407,7 +2409,8 @@ instruction_graph_generator::scheduling_hint generator_impl::anticipate(const co
 	                      : instruction_graph_generator::scheduling_hint::is_self_contained;
 }
 
-void generator_impl::compile(const command& cmd) {
+void generator_impl::compile(const command& cmd, const std::shared_ptr<submission_profile>& profile, const bool last_for_profile) {
+	if(profile && !profile->data.instruction_build_begin) { profile->data.instruction_build_begin = profile->mapping.now(); }
 	batch command_batch;
 	matchbox::match(
 	    cmd,                                                                                    //
@@ -2419,7 +2422,8 @@ void generator_impl::compile(const command& cmd) {
 	    [&](const reduction_command& rcmd) { compile_reduction_command(command_batch, rcmd); }, //
 	    [&](const fence_command& fcmd) { compile_fence_command(command_batch, fcmd); }          //
 	);
-	flush_batch(std::move(command_batch));
+	if(last_for_profile) { profile->data.instruction_build_end = profile->mapping.now(); }
+	flush_batch(std::move(command_batch), profile, last_for_profile);
 }
 
 std::string generator_impl::print_buffer_debug_label(const buffer_id bid) const { return utils::make_buffer_debug_label(bid, m_buffers.at(bid).debug_name); }
@@ -2453,6 +2457,8 @@ void instruction_graph_generator::notify_host_object_destroyed(const host_object
 
 instruction_graph_generator::scheduling_hint instruction_graph_generator::anticipate(const command& cmd) { return m_impl->anticipate(cmd); }
 
-void instruction_graph_generator::compile(const command& cmd) { m_impl->compile(cmd); }
+void instruction_graph_generator::compile(const command& cmd, const std::shared_ptr<submission_profile>& profile, const bool last_for_profile) {
+	m_impl->compile(cmd, profile, last_for_profile);
+}
 
 } // namespace celerity::detail
