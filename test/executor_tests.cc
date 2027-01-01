@@ -205,7 +205,8 @@ class mock_backend final : public backend {
 	async_event enqueue_host_alloc(const size_t size, const size_t alignment) override {
 		const auto ptr = mock_alloc(size, alignment);
 		m_log->push_back(ops::host_alloc{{size, alignment, ptr}});
-		return m_alloc_event ? m_alloc_event(ptr) : make_complete_event(ptr);
+		if(m_alloc_event) { return m_alloc_event(ptr); }
+		return make_complete_event(ptr);
 	}
 
 	async_event enqueue_device_alloc(const device_id device, const size_t size, const size_t alignment) override {
