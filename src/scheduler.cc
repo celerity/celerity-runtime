@@ -276,7 +276,7 @@ void scheduler_impl::process_task_queue_event(const task_event& evt) {
 		    command_queue.push(e);
 	    },
 	    [&](const scheduler_testspy::event_inspect& e) { //
-		    e.inspector({.cdag = &cdag, .idag = &idag, .lookahead = lookahead});
+		    e.inspector({.cdag = &cdag, .idag = &idag, .lookahead = lookahead, .has_delegate = dlg != nullptr});
 	    });
 }
 

@@ -348,6 +348,8 @@ TEST_CASE("scheduler reports idle and busy phases") { //
 	schdlr->notify_host_object_destroyed(0);
 	schdlr->notify_epoch_reached(initial_epoch->get_id());
 	schdlr->set_lookahead(experimental::lookahead::automatic);
+	bool attached_before_shutdown = false;
+	scheduler_testspy::begin_inspect_thread(*schdlr, {[&](const auto& state) { attached_before_shutdown = state.has_delegate; }});
 	dlg.delay_flush = false; // resume processing of queue
 	test_utils::wait_until([&] { return dlg.idle_count == 2; });
 	CHECK(dlg.busy_count == 2);
@@ -357,6 +359,10 @@ TEST_CASE("scheduler reports idle and busy phases") { //
 	const auto shutdown_epoch = task::make_epoch(next_task_id++, epoch_action::shutdown, nullptr);
 	schdlr->notify_task_created(shutdown_epoch.get());
 	const auto entered = dlg.flush_entered.get_future().wait_for(std::chrono::seconds(5));
+	// With the completion already queued, the scheduler need never observe an empty queue. Inspect the delegate
+	// after the final flush and before processing completion, without relying on a delay to trigger an idle callback.
+	bool detached_after_flush = false;
+	scheduler_testspy::begin_inspect_thread(*schdlr, {[&](const auto& state) { detached_after_flush = !state.has_delegate; }});
 	schdlr->notify_epoch_reached(shutdown_epoch->get_id());
 	auto joined = std::async(std::launch::async, [&] { schdlr->join(); });
 	const auto while_in_flush = joined.wait_for(std::chrono::milliseconds(50));
@@ -364,6 +370,8 @@ TEST_CASE("scheduler reports idle and busy phases") { //
 	joined.get();
 	CHECK(entered == std::future_status::ready);
 	CHECK(while_in_flush == std::future_status::timeout);
+	CHECK(attached_before_shutdown);
+	CHECK(detached_after_flush);
 
 	// After shutting down the scheduler remains "busy". The executor accepts no more notifications after the shutdown epoch.
 	CHECK(dlg.idle_count == 2);

@@ -14,6 +14,7 @@ struct scheduler_testspy {
 		const command_graph* cdag = nullptr;
 		const instruction_graph* idag = nullptr;
 		experimental::lookahead lookahead = experimental::lookahead::automatic;
+		bool has_delegate = false;
 	};
 
 	struct event_inspect {
