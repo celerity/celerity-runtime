@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <type_traits>
@@ -84,5 +85,11 @@ async_event make_async_event(CtorParams&&... ctor_args) {
 /// Shortcut to create an `async_event(complete_event)`.
 inline async_event make_complete_event() { return make_async_event<complete_event>(); }
 inline async_event make_complete_event(void* const result) { return make_async_event<complete_event>(result); }
+
+/// SYCL profiling counters are unsigned. Only report an interval representable by the signed duration type.
+inline std::optional<std::chrono::nanoseconds> native_execution_duration(const uint64_t start, const uint64_t end) {
+	if(end < start || end - start > static_cast<uint64_t>(std::chrono::nanoseconds::max().count())) return std::nullopt;
+	return std::chrono::nanoseconds(end - start);
+}
 
 } // namespace celerity::detail

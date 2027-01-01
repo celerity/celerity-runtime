@@ -8,6 +8,9 @@
 #include "utils.h"
 
 #include <chrono>
+#include <iterator>
+#include <optional>
+#include <string>
 #include <type_traits>
 
 #include <fmt/format.h>
@@ -134,6 +137,17 @@ struct fmt::formatter<celerity::detail::as_decimal_throughput> : fmt::formatter<
 		return std::copy(unit.begin(), unit.end(), out);
 	}
 };
+
+namespace celerity::detail {
+
+inline void append_native_timing(std::string& text, const std::chrono::nanoseconds duration, const std::optional<size_t> bytes) {
+	fmt::format_to(std::back_inserter(text), "\nnative execution time: {:.2f}", as_sub_second(duration));
+	if(bytes.has_value() && duration > std::chrono::nanoseconds::zero()) {
+		fmt::format_to(std::back_inserter(text), "\nthroughput: {:.2f}", as_decimal_throughput(*bytes, duration));
+	}
+}
+
+} // namespace celerity::detail
 
 template <>
 struct fmt::formatter<celerity::detail::region_layout> {

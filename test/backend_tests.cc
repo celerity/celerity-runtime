@@ -9,7 +9,12 @@
 #include "copy_test_utils.h"
 #include "test_utils.h"
 
+#include <limits>
 #include <stdexcept>
+
+#if CELERITY_SYCL_IS_SIMSYCL
+#include <simsycl/system.hh>
+#endif
 
 using namespace celerity;
 using namespace celerity::detail;
@@ -401,6 +406,43 @@ TEST_CASE("a failed native timing query does not interrupt execution", "[backend
 	CHECK(event.is_complete());
 	CHECK_FALSE(event.get_native_execution_time().has_value());
 }
+
+TEST_CASE("native event intervals must be ordered and representable", "[backend]") {
+	CHECK(native_execution_duration(42, 42) == std::chrono::nanoseconds::zero());
+	CHECK(native_execution_duration(0, 7) == std::chrono::nanoseconds(7));
+	CHECK_FALSE(native_execution_duration(7, 0));
+	CHECK_FALSE(native_execution_duration(0, std::numeric_limits<uint64_t>::max()));
+}
+
+#if CELERITY_SYCL_IS_SIMSYCL
+TEST_CASE("a device without queue profiling still runs kernels and reports host timing", "[backend]") {
+	const struct restore_system {
+		restore_system() = default;
+		restore_system(const restore_system&) = delete;
+		restore_system(restore_system&&) = delete;
+		restore_system& operator=(const restore_system&) = delete;
+		restore_system& operator=(restore_system&&) = delete;
+		~restore_system() { simsycl::configure_system(simsycl::get_default_system_config()); }
+	} restore;
+	auto system = simsycl::builtin_system;
+	for(auto& [id, device] : system.devices) {
+		std::erase(device.aspects, sycl::aspect::queue_profiling);
+	}
+	simsycl::configure_system(system);
+	const sycl::device device;
+	REQUIRE_FALSE(device.has(sycl::aspect::queue_profiling));
+	auto backend = make_sycl_backend(sycl_backend_type::generic, {device}, {.profiling = true});
+	CHECK(test_utils::log_contains_substring(log_level::debug, "Native timing disabled on D0"));
+
+	auto kernel = backend->enqueue_device_kernel(
+	    device_id(0), 0, [](sycl::handler& cgh, const box<3>&, const std::vector<void*>&) { cgh.single_task([] {}); }, {}, box_cast<3>(box<0>()), {});
+	test_utils::await(kernel);
+	CHECK_FALSE(kernel.get_native_execution_time());
+	auto host = backend->enqueue_host_task(0, [](const range<3>&, const box<3>&, const communicator*) {}, {}, ones, box_cast<3>(box<0>()), nullptr);
+	test_utils::await(host);
+	CHECK(host.get_native_execution_time().has_value());
+}
+#endif
 
 TEST_CASE("backends report execution time when profiling is enabled and supported", "[backend]") {
 	test_utils::allow_backend_fallback_warnings();

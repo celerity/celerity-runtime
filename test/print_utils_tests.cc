@@ -26,3 +26,15 @@ TEST_CASE("throughputs are correctly stringified as_decimal_throughput()", "[pri
 	CHECK(fmt::format("{:.2f}", as_decimal_throughput(123'456, std::chrono::seconds(1))) == "123.46 kB/s");
 	CHECK(fmt::format("{:.0f}", as_decimal_throughput(1000, std::chrono::milliseconds(1))) == "1 MB/s");
 }
+
+TEST_CASE("native event timing reports throughput only for positive durations and known sizes", "[print_utils]") {
+	std::string text;
+	append_native_timing(text, std::chrono::nanoseconds::zero(), 1000);
+	CHECK(text == "\nnative execution time: 0.00 s");
+	text.clear();
+	append_native_timing(text, std::chrono::milliseconds(1), std::nullopt);
+	CHECK(text == "\nnative execution time: 1.00 ms");
+	text.clear();
+	append_native_timing(text, std::chrono::milliseconds(1), 1000);
+	CHECK(text == "\nnative execution time: 1.00 ms\nthroughput: 1.00 MB/s");
+}

@@ -9,7 +9,9 @@
 #include "test_utils.h"
 
 #include <condition_variable>
+#include <functional>
 #include <mutex>
+#include <stdexcept>
 #include <variant>
 
 using namespace celerity;
@@ -189,7 +191,9 @@ class mock_exec_communicator final : public communicator {
 /// Mock backend implementation that collects an `operations_log` for lightweight checking of operation arguments on the test thread.
 class mock_backend final : public backend {
   public:
-	mock_backend(const system_info& system, operations_log* const log) : m_system(system), m_log(log) {}
+	using alloc_event_factory = std::function<async_event(void*)>;
+	mock_backend(const system_info& system, operations_log* const log, alloc_event_factory alloc_event)
+	    : m_system(system), m_log(log), m_alloc_event(std::move(alloc_event)) {}
 
 	const system_info& get_system_info() const override { return m_system; }
 
@@ -201,7 +205,7 @@ class mock_backend final : public backend {
 	async_event enqueue_host_alloc(const size_t size, const size_t alignment) override {
 		const auto ptr = mock_alloc(size, alignment);
 		m_log->push_back(ops::host_alloc{{size, alignment, ptr}});
-		return make_complete_event(ptr);
+		return m_alloc_event ? m_alloc_event(ptr) : make_complete_event(ptr);
 	}
 
 	async_event enqueue_device_alloc(const device_id device, const size_t size, const size_t alignment) override {
@@ -259,6 +263,7 @@ class mock_backend final : public backend {
 	system_info m_system;
 	uintptr_t m_last_mock_alloc_address = 0;
 	operations_log* m_log;
+	alloc_event_factory m_alloc_event;
 	thread_queue m_host_queue{named_threads::task_type_test(0)}; // for host tasks with in-tact launcher (= delay tasks)
 
 	/// alloc operations must return a non-null pointer, which we simply conjure from an integer to allow tests to identify allocations in the log.
@@ -311,12 +316,13 @@ struct Catch::StringMaker<executor_type> {
 /// submits individual instructions without an actual source task_graph / command_graph.
 class executor_test_context final : private executor::delegate {
   public:
-	explicit executor_test_context(const executor_type type, const live_executor::policy_set& live_policy = {}) {
+	explicit executor_test_context(
+	    const executor_type type, const live_executor::policy_set& live_policy = {}, mock_backend::alloc_event_factory alloc_event = {}) {
 		if(type == executor_type::dry_run) {
 			m_executor = std::make_unique<dry_run_executor>(static_cast<executor::delegate*>(this));
 		} else {
 			const auto system = test_utils::make_system_info(4 /* num devices */, false /* d2d copies*/);
-			auto backend = std::make_unique<mock_backend>(system, &m_log);
+			auto backend = std::make_unique<mock_backend>(system, &m_log, std::move(alloc_event));
 			auto root_comm = std::make_unique<mock_exec_communicator>(&m_log);
 			m_root_comm = root_comm.get();
 			m_executor = std::make_unique<live_executor>(std::move(backend), std::move(root_comm), static_cast<executor::delegate*>(this), live_policy);
@@ -603,6 +609,32 @@ TEST_CASE("host object lifetime is controlled by destroy_host_object_instruction
 	CHECK(destroyed);
 
 	ectx.finish();
+}
+
+TEST_CASE("live_executor retires allocations when the native timing query throws", "[executor]") {
+	struct allocation_event final : async_event_impl {
+		allocation_event(void* ptr, size_t& queries) : ptr(ptr), queries(queries) {}
+		bool is_complete() override { return true; }
+		void* get_result() override { return ptr; }
+		std::optional<std::chrono::nanoseconds> get_native_execution_time() override {
+			++queries;
+			throw std::runtime_error("Timing unavailable");
+		}
+		void* ptr;
+		size_t& queries;
+	};
+
+	// The test logger enables trace output. Inspect the event only after the executor thread has joined.
+	size_t queries = 0;
+	executor_test_context ectx(executor_type::live, {}, [&](void* ptr) { return make_async_event<allocation_event>(ptr, queries); });
+	ectx.init();
+	const allocation_id aid(host_memory_id, 1);
+	ectx.alloc(aid, 128, 8);
+	ectx.free(aid);
+	const auto log = ectx.finish();
+	CHECK(queries == 1);
+	REQUIRE(log.size() == 2);
+	CHECK(std::get<ops::host_free>(log[1]).ptr == std::get<ops::host_alloc>(log[0]).result);
 }
 
 TEST_CASE("live_executor passes correct allocations to host tasks", "[executor]") {

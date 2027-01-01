@@ -6,6 +6,7 @@
 #include "closure_hydrator.h"
 #include "dense_map.h"
 #include "grid.h"
+#include "log.h"
 #include "named_threads.h"
 #include "nd_memory.h"
 #include "system_info.h"
@@ -39,9 +40,16 @@ namespace celerity::detail::sycl_backend_detail {
 bool sycl_event::is_complete() { return m_last.get_info<sycl::info::event::command_execution_status>() == sycl::info::event_command_status::complete; }
 
 std::optional<std::chrono::nanoseconds> sycl_event::get_native_execution_time() {
-	if(!m_first.has_value()) return std::nullopt; // avoid the cost of throwing + catching a sycl exception by when profiling is disabled
-	return std::chrono::nanoseconds(m_last.get_profiling_info<sycl::info::event_profiling::command_end>() //
-	                                - m_first->get_profiling_info<sycl::info::event_profiling::command_start>());
+	if(!m_first.has_value()) return std::nullopt;
+	try {
+		const auto start = m_first->get_profiling_info<sycl::info::event_profiling::command_start>();
+		const auto end = m_last.get_profiling_info<sycl::info::event_profiling::command_end>();
+		return native_execution_duration(start, end);
+	} catch(const std::exception& e) {
+		m_first.reset();
+		CELERITY_DEBUG("SYCL event timing unavailable: {}", e.what());
+		return std::nullopt;
+	}
 }
 
 void delayed_async_event::state::set_value(async_event event) {
@@ -156,6 +164,7 @@ struct sycl_backend::impl {
 		for(device_id did = 0; did < devices.size(); ++did) {
 			// Requesting profiling from a queue whose device lacks this aspect is an error in SYCL, so such devices run without native timing.
 			this->devices[did].profiling = config.profiling && devices[did].has(sycl::aspect::queue_profiling);
+			if(config.profiling && !this->devices[did].profiling) { CELERITY_DEBUG("Native timing disabled on D{} because it lacks queue profiling", did); }
 			const memory_id mid = first_device_memory_id + did;
 			system.devices[did].native_memory = mid;
 			system.memories[mid].copy_peers.set(mid);

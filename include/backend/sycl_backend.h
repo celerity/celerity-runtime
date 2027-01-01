@@ -34,7 +34,7 @@ class sycl_event final : public async_event_impl {
 	std::optional<std::chrono::nanoseconds> get_native_execution_time() override;
 
   private:
-	std::optional<sycl::event> m_first; // set iff profiling is enabled - can be a copy of m_last.
+	std::optional<sycl::event> m_first; // Set while profiling is available. Can be a copy of m_last.
 	sycl::event m_last;
 };
 
@@ -82,7 +82,7 @@ class sycl_backend : public backend {
 		// If `per_device_submission_threads` is true, operations on each device will be enqueued on a separate worker thread.
 		// If false, all operations will be enqueued on the executor thread.
 		bool per_device_submission_threads = true;
-		// If `profiling` is true, events for asynchronous operations will report native execution times.
+		// Request native timing for asynchronous operations. Device timing requires queue profiling support.
 		bool profiling = false;
 	};
 
@@ -127,7 +127,7 @@ class sycl_backend : public backend {
 	// It wraps the async_event returned by the task in a delayed_async_event
 	async_event enqueue_device_work(const device_id device, const size_t lane, const std::function<async_event(sycl::queue&)>& work);
 
-	/// Whether events from the queues of this device provide SYCL profiling information.
+	/// Whether to request timing on this device, including copies using native CUDA events.
 	bool is_profiling_enabled(device_id device) const;
 
   private:
