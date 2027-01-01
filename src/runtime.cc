@@ -35,6 +35,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <future>
 #include <limits>
 #include <memory>
@@ -332,7 +333,21 @@ namespace detail {
 		std::vector<sycl::device> devices;
 		{
 			CELERITY_DETAIL_TRACY_ZONE_SCOPED("runtime::select_devices", runtime_select_devices);
-			devices = std::visit([&](const auto& value) { return select_devices(host_cfg, value, sycl::platform::get_platforms()); }, user_devices_or_selector);
+			std::exception_ptr selection_error;
+			try {
+				devices =
+				    std::visit([&](const auto& value) { return select_devices(host_cfg, value, sycl::platform::get_platforms()); }, user_devices_or_selector);
+			} catch(...) { selection_error = std::current_exception(); }
+#if CELERITY_ENABLE_MPI
+			// A retry splits MPI_COMM_WORLD again. Agree on the outcome before any rank duplicates that communicator for the executor.
+			if(world_size > 1) {
+				const int local_failure = selection_error ? 1 : 0;
+				int any_failure = 0;
+				MPI_Allreduce(&local_failure, &any_failure, 1, MPI_INT, MPI_LOR, MPI_COMM_WORLD);
+				if(any_failure && !selection_error) { throw std::runtime_error("Device selection failed on another node"); }
+			}
+#endif
+			if(selection_error) { std::rethrow_exception(selection_error); }
 			assert(!devices.empty()); // postcondition of select_devices
 		}
 
@@ -707,7 +722,7 @@ namespace detail {
 	runtime runtime::s_instance; // definition of static member
 
 	void runtime::mpi_initialize_once(int* argc, char*** argv) {
-		if(s_mpi_finalized) { throw std::logic_error("The Celerity runtime cannot be re-initialized after shutdown."); }
+		assert(!s_mpi_finalized);
 		if(s_mpi_initialized) return; // A previous attempt at starting the runtime failed after MPI_Init_thread.
 #if CELERITY_ENABLE_MPI
 		CELERITY_DETAIL_TRACY_ZONE_SCOPED_V("mpi::init", mpi_init, "MPI_Init");
@@ -733,6 +748,7 @@ namespace detail {
 
 	void runtime::init(int* argc, char** argv[], const devices_or_selector& user_devices_or_selector) {
 		assert(!has_instance());
+		if(s_mpi_finalized) { throw std::logic_error("The Celerity runtime cannot be re-initialized after shutdown."); }
 		s_instance.m_impl = std::make_unique<runtime::impl>(argc, argv, user_devices_or_selector);
 		if(!s_test_mode) { atexit(shutdown); }
 	}
