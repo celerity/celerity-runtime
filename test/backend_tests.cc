@@ -9,6 +9,7 @@
 #include "copy_test_utils.h"
 #include "test_utils.h"
 
+#include <algorithm>
 #include <limits>
 #include <stdexcept>
 
@@ -415,7 +416,7 @@ TEST_CASE("native event intervals must be ordered and representable", "[backend]
 }
 
 #if CELERITY_SYCL_IS_SIMSYCL
-TEST_CASE("a device without queue profiling still runs kernels and reports host timing", "[backend]") {
+TEST_CASE("queue profiling support is checked separately for each device", "[backend]") {
 	const struct restore_system {
 		restore_system() = default;
 		restore_system(const restore_system&) = delete;
@@ -427,17 +428,33 @@ TEST_CASE("a device without queue profiling still runs kernels and reports host 
 	auto system = simsycl::builtin_system;
 	for(auto& [id, device] : system.devices) {
 		std::erase(device.aspects, sycl::aspect::queue_profiling);
+		device.queue_profiling = false;
 	}
+	system.devices.emplace("timed", simsycl::builtin_device);
 	simsycl::configure_system(system);
-	const sycl::device device;
-	REQUIRE_FALSE(device.has(sycl::aspect::queue_profiling));
-	auto backend = make_sycl_backend(sycl_backend_type::generic, {device}, {.profiling = true});
-	CHECK(test_utils::log_contains_substring(log_level::debug, "Native timing disabled on D0"));
+	const auto devices = sycl::device::get_devices(sycl::info::device_type::gpu);
+	REQUIRE(devices.size() >= 2);
+	REQUIRE(std::count_if(devices.begin(), devices.end(), [](const auto& device) { return device.has(sycl::aspect::queue_profiling); }) == 1);
+	auto backend = make_sycl_backend(sycl_backend_type::generic, devices, {.profiling = true});
+	CHECK(test_utils::log_contains_substring(log_level::debug, "Native timing disabled on D"));
 
-	auto kernel = backend->enqueue_device_kernel(
-	    device_id(0), 0, [](sycl::handler& cgh, const box<3>&, const std::vector<void*>&) { cgh.single_task([] {}); }, {}, box_cast<3>(box<0>()), {});
-	test_utils::await(kernel);
-	CHECK_FALSE(kernel.get_native_execution_time());
+	for(device_id did = 0; did < devices.size(); ++did) {
+		const bool timed = devices[did].has(sycl::aspect::queue_profiling);
+		CAPTURE(did, timed);
+		auto kernel = backend->enqueue_device_kernel(
+		    did, 0, [](sycl::handler& cgh, const box<3>&, const std::vector<void*>&) { cgh.single_task([] {}); }, {}, box_cast<3>(box<0>()), {});
+		test_utils::await(kernel);
+		CHECK(kernel.get_native_execution_time().has_value() == timed);
+
+		auto* src = backend_alloc(*backend, std::nullopt, sizeof(int), alignof(int));
+		auto* dest = backend_alloc(*backend, did, sizeof(int), alignof(int));
+		*static_cast<int*>(src) = 42;
+		auto copy = backend->enqueue_device_copy(did, 0, src, dest, linearized_layout(0), linearized_layout(0), box_cast<3>(box<0>()), sizeof(int));
+		test_utils::await(copy);
+		CHECK(copy.get_native_execution_time().has_value() == timed);
+		backend_free(*backend, did, dest);
+		backend_free(*backend, std::nullopt, src);
+	}
 	auto host = backend->enqueue_host_task(0, [](const range<3>&, const box<3>&, const communicator*) {}, {}, ones, box_cast<3>(box<0>()), nullptr);
 	test_utils::await(host);
 	CHECK(host.get_native_execution_time().has_value());
