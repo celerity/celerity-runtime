@@ -33,7 +33,7 @@ bool reject_partial_selection(int& argc, char**& argv) {
 		});
 		return false;
 	} catch(const std::runtime_error& e) {
-		return std::string_view(e.what()) == (rank == 1 ? "test selector failed" : "Device selection failed on another node");
+		return std::string_view(e.what()) == (rank == 1 ? "test selector failed" : "Device initialization failed on another node");
 	}
 }
 #endif

@@ -331,27 +331,17 @@ namespace detail {
 		}
 
 		std::vector<sycl::device> devices;
-		{
-			CELERITY_DETAIL_TRACY_ZONE_SCOPED("runtime::select_devices", runtime_select_devices);
-			std::exception_ptr selection_error;
-			try {
+		std::unique_ptr<backend> backend;
+		system_info system;
+		std::exception_ptr device_error;
+		try {
+			{
+				CELERITY_DETAIL_TRACY_ZONE_SCOPED("runtime::select_devices", runtime_select_devices);
 				devices =
 				    std::visit([&](const auto& value) { return select_devices(host_cfg, value, sycl::platform::get_platforms()); }, user_devices_or_selector);
-			} catch(...) { selection_error = std::current_exception(); }
-#if CELERITY_ENABLE_MPI
-			// A retry splits MPI_COMM_WORLD again. Agree on the outcome before any rank duplicates that communicator for the executor.
-			if(world_size > 1) {
-				const int local_failure = selection_error ? 1 : 0;
-				int any_failure = 0;
-				MPI_Allreduce(&local_failure, &any_failure, 1, MPI_INT, MPI_LOR, MPI_COMM_WORLD);
-				if(any_failure != 0 && !selection_error) { throw std::runtime_error("Device selection failed on another node"); }
+				assert(!devices.empty()); // postcondition of select_devices
 			}
-#endif
-			if(selection_error) { std::rethrow_exception(selection_error); }
-			assert(!devices.empty()); // postcondition of select_devices
-		}
 
-		{
 			const auto& pin_cfg = m_cfg->get_thread_pinning_config();
 			const thread_pinning::runtime_configuration thread_pinning_cfg{
 			    .enabled = pin_cfg.enabled,
@@ -364,12 +354,23 @@ namespace detail {
 			};
 			m_thread_pinner = std::make_unique<thread_pinning::thread_pinner>(thread_pinning_cfg);
 			name_and_pin_and_order_this_thread(named_threads::thread_type::application);
-		}
 
-		const sycl_backend::configuration backend_config = {
-		    .per_device_submission_threads = m_cfg->should_use_backend_device_submission_threads(), .profiling = m_cfg->should_enable_device_profiling()};
-		auto backend = make_sycl_backend(select_backend(sycl_backend_enumerator{}, devices), devices, backend_config);
-		const auto system = backend->get_system_info(); // backend is about to be moved
+			const sycl_backend::configuration backend_config = {
+			    .per_device_submission_threads = m_cfg->should_use_backend_device_submission_threads(), .profiling = m_cfg->should_enable_device_profiling()};
+			backend = make_sycl_backend(select_backend(sycl_backend_enumerator{}, devices), devices, backend_config);
+			system = backend->get_system_info(); // backend is about to be moved
+		} catch(...) { device_error = std::current_exception(); }
+#if CELERITY_ENABLE_MPI
+		// Both selection and backend construction can fail on just one node. Agree before duplicating MPI_COMM_WORLD,
+		// otherwise a caller that retries or exits would enter a different collective from the other nodes.
+		if(world_size > 1) {
+			const int local_failure = device_error ? 1 : 0;
+			int any_failure = 0;
+			MPI_Allreduce(&local_failure, &any_failure, 1, MPI_INT, MPI_LOR, MPI_COMM_WORLD);
+			if(any_failure != 0 && !device_error) { throw std::runtime_error("Device initialization failed on another node"); }
+		}
+#endif
+		if(device_error) { std::rethrow_exception(device_error); }
 
 		if(m_cfg->is_dry_run()) {
 			m_exec = std::make_unique<dry_run_executor>(static_cast<executor::delegate*>(this));

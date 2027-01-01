@@ -19,10 +19,10 @@ namespace runtime {
 	/**
 	 * @brief Initializes the Celerity runtime.
 	 *
-	 * For all overloads, if device selection throws on any node, initialization fails on every node. The failing nodes
-	 * propagate their original exceptions and the remaining nodes throw `std::runtime_error`. All nodes can then retry
-	 * initialization together before calling `shutdown`. Any MPI session started by Celerity remains active until shutdown
-	 * or application exit.
+	 * For all overloads, if device selection or backend construction throws on any node, initialization fails on every
+	 * node. The failing nodes propagate their original exceptions and the remaining nodes throw `std::runtime_error`.
+	 * All nodes can then retry initialization together before calling `shutdown`. Any MPI session started by Celerity
+	 * remains active until shutdown or application exit.
 	 */
 	inline void init(int* argc, char** argv[]) { detail::runtime::init(argc, argv, detail::auto_select_devices{}); }
 
