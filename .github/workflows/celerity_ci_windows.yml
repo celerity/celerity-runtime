@@ -40,16 +40,26 @@ jobs:
           $llvmBin = Join-Path $env:VCINSTALLDIR "Tools\Llvm\x64\bin"
           $clang = Join-Path $llvmBin "clang-cl.exe"
           & $clang --version
-          $runtimeDir = & $clang /clang:-print-runtime-dir
+          if ($LASTEXITCODE -ne 0) { throw "Cannot run $clang" }
+          $version = & $clang /clang:-dumpversion
+          if ($LASTEXITCODE -ne 0 -or !$version) { throw "Cannot determine the Clang version" }
+          $builtins = & $clang /clang:--rtlib=compiler-rt /clang:-print-libgcc-file-name
+          if ($LASTEXITCODE -ne 0 -or !$builtins -or !(Test-Path -LiteralPath $builtins -PathType Leaf)) {
+            throw "Cannot find the Clang builtins library at '$builtins'"
+          }
+          Write-Host "Using Clang builtins from $builtins"
           $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          "CLANG_VERSION=$(& $clang /clang:-dumpversion)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "LIB=$runtimeDir;$env:LIB" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "EXTRA_LINKER_FLAGS=clang_rt.builtins-x86_64.lib" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CLANG_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "LIB=$(Split-Path -Parent $builtins);$env:LIB" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "EXTRA_LINKER_FLAGS=$(Split-Path -Leaf $builtins)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Locate preinstalled vcpkg
         run: |
           "BOOST_PREFIX_PATH=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $commit = git -C "$env:VCPKG_INSTALLATION_ROOT" rev-parse --short HEAD
+          if ($LASTEXITCODE -ne 0 -or !$commit -or !$env:VCToolsVersion) {
+            throw "Missing vcpkg or MSVC version for the dependency cache"
+          }
           "VCPKG_COMMIT=$commit" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Cache vcpkg-built Boost.Context
