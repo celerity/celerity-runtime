@@ -437,6 +437,7 @@ class executor_test_context final : private executor::delegate {
 
 		// Catch2 assertions can race each other when called from the executor and the test thread concurrently.
 		const auto check_alloc = [](const ops::common_alloc& alloc) {
+			CAPTURE(alloc.size, alloc.alignment);
 			REQUIRE(alloc.size > 0);
 			REQUIRE(alloc.alignment > 0);
 			CHECK(alloc.size >= alloc.alignment);

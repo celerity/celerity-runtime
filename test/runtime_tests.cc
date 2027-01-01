@@ -653,7 +653,8 @@ namespace detail {
 		REQUIRE(runtime::get_instance().is_dry_run());
 
 		SECTION("for buffers") {
-			buffer<bool, 0> buf{false};
+			constexpr bool initial_value = false;
+			buffer<bool, 0> buf{initial_value};
 			q.submit([&](handler& cgh) {
 				accessor acc{buf, cgh, all{}, write_only_host_task};
 				cgh.host_task(on_master_node, [=] { acc = true; });

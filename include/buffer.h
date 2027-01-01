@@ -50,10 +50,12 @@ class buffer {
 	template <int D = Dims, typename = std::enable_if_t<D == 0>>
 	buffer() : buffer(nullptr, {}) {}
 
+	/// The runtime may read the pointed-to data asynchronously. Keep it alive and unchanged until the last buffer copy is destroyed.
 	explicit buffer(const DataT* host_ptr, const range<Dims>& range) : m_tracker(std::make_shared<tracker>(range, host_ptr)) {}
 
 	explicit buffer(const range<Dims>& range) : buffer(nullptr, range) {}
 
+	/// The runtime retains a reference to the scalar. Pass a named value that stays alive and unchanged until the last buffer copy is destroyed.
 	template <int D = Dims, typename = std::enable_if_t<D == 0>>
 	buffer(const DataT& value) : buffer(&value, {}) {}
 
