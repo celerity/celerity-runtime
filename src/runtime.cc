@@ -344,7 +344,7 @@ namespace detail {
 				const int local_failure = selection_error ? 1 : 0;
 				int any_failure = 0;
 				MPI_Allreduce(&local_failure, &any_failure, 1, MPI_INT, MPI_LOR, MPI_COMM_WORLD);
-				if(any_failure && !selection_error) { throw std::runtime_error("Device selection failed on another node"); }
+				if(any_failure != 0 && !selection_error) { throw std::runtime_error("Device selection failed on another node"); }
 			}
 #endif
 			if(selection_error) { std::rethrow_exception(selection_error); }
