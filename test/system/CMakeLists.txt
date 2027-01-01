@@ -3,6 +3,8 @@ add_executable(runtime_startup runtime_startup.cc)
 set_test_target_parameters(runtime_startup runtime_startup.cc)
 add_test(NAME runtime_startup COMMAND runtime_startup retry)
 add_test(NAME runtime_startup_exit COMMAND runtime_startup exit)
+add_test(NAME runtime_startup_shutdown COMMAND runtime_startup shutdown)
+set_tests_properties(runtime_startup runtime_startup_exit runtime_startup_shutdown PROPERTIES TIMEOUT 120)
 
 if(NOT CELERITY_ENABLE_MPI)
   return()
