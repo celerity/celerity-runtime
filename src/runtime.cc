@@ -89,7 +89,8 @@ namespace detail {
 
 	class runtime::impl final : public runtime, private task_manager::delegate, private scheduler::delegate, private executor::delegate {
 	  public:
-		impl(int* argc, char** argv[], const devices_or_selector& user_devices_or_selector);
+		using backend_factory = decltype(&make_sycl_backend);
+		impl(int* argc, char** argv[], const devices_or_selector& user_devices_or_selector, backend_factory create_backend = make_sycl_backend);
 
 		impl(const runtime::impl&) = delete;
 		impl(runtime::impl&&) = delete;
@@ -279,7 +280,7 @@ namespace detail {
 #endif // CELERITY_ENABLE_MPI
 	}
 
-	runtime::impl::impl(int* argc, char** argv[], const devices_or_selector& user_devices_or_selector) {
+	runtime::impl::impl(int* argc, char** argv[], const devices_or_selector& user_devices_or_selector, const backend_factory create_backend) {
 		m_application_thread = std::this_thread::get_id();
 
 		m_cfg = std::make_unique<config>(argc, argv);
@@ -358,7 +359,7 @@ namespace detail {
 
 			const sycl_backend::configuration backend_config = {
 			    .per_device_submission_threads = m_cfg->should_use_backend_device_submission_threads(), .profiling = m_cfg->should_enable_device_profiling()};
-			backend = make_sycl_backend(select_backend(sycl_backend_enumerator{}, devices), devices, backend_config);
+			backend = create_backend(select_backend(sycl_backend_enumerator{}, devices), devices, backend_config);
 			system = backend->get_system_info(); // backend is about to be moved
 		} catch(...) { device_error = std::current_exception(); }
 #if CELERITY_ENABLE_MPI

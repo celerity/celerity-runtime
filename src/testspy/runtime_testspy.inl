@@ -49,6 +49,13 @@ std::string runtime_testspy::print_instruction_graph(runtime& rt) {
 	});
 }
 
+void runtime_testspy::fail_backend_initialization(int* argc, char*** argv) {
+	const auto fail = [](sycl_backend_type, const std::vector<sycl::device>&, const sycl_backend::configuration&) -> std::unique_ptr<backend> {
+		throw std::runtime_error("test backend failed");
+	};
+	runtime::impl instance(argc, argv, auto_select_devices{}, fail);
+}
+
 void runtime_testspy::test_mode_enter() {
 	assert(!runtime::s_mpi_initialized);
 	runtime::s_test_mode = true;

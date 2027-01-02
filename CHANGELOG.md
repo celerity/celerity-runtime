@@ -18,7 +18,7 @@ This release is WIP
 
 - Fix a race between the scheduler's final submission and destruction of the executor during runtime shutdown
 - Synchronize task graph pruning with the scheduler and executor to avoid a data race when reclaiming tasks after an epoch or horizon
-- Allow all nodes to retry initialization together if device selection fails on any node.
+- Allow all nodes to retry initialization together if device selection or backend construction fails on any node.
   Keep MPI initialized until shutdown or normal application exit
 - Skip unavailable SYCL and CUDA event timings without suppressing CUDA execution errors,
   and avoid reporting Tracy throughput for zero-duration operations

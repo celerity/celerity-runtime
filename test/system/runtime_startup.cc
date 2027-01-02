@@ -7,6 +7,8 @@
 
 #if CELERITY_ENABLE_MPI
 #include <mpi.h>
+
+#include "testspy/runtime_testspy.h"
 #endif
 
 
@@ -18,7 +20,7 @@ void require_mpi_finalized() {
 	if(MPI_Finalized(&finalized) != MPI_SUCCESS || finalized == 0) std::_Exit(EXIT_FAILURE);
 }
 
-bool reject_partial_selection(int& argc, char**& argv) {
+bool reject_partial_initialization(int& argc, char**& argv) {
 	int rank = -1;
 	int size = 0;
 	MPI_Comm_rank(MPI_COMM_WORLD, &rank);
@@ -33,7 +35,20 @@ bool reject_partial_selection(int& argc, char**& argv) {
 		});
 		return false;
 	} catch(const std::runtime_error& e) {
-		return std::string_view(e.what()) == (rank == 1 ? "test selector failed" : "Device initialization failed on another node");
+		if(std::string_view(e.what()) != (rank == 1 ? "test selector failed" : "Device initialization failed on another node")) return false;
+	}
+
+	// A second attempt gets past selection on every rank. An agreement before
+	// backend construction would leave the other ranks waiting in MPI_Comm_dup.
+	try {
+		if(rank == 1) {
+			celerity::detail::runtime_testspy::fail_backend_initialization(&argc, &argv);
+		} else {
+			celerity::runtime::init(&argc, &argv);
+		}
+		return false;
+	} catch(const std::runtime_error& e) {
+		return std::string_view(e.what()) == (rank == 1 ? "test backend failed" : "Device initialization failed on another node");
 	}
 }
 #endif
@@ -63,7 +78,7 @@ int main(int argc, char** argv) {
 	MPI_Initialized(&initialized);
 	MPI_Finalized(&finalized);
 	if(initialized == 0 || finalized != 0) return EXIT_FAILURE;
-	if(mode == "partial" && !reject_partial_selection(argc, argv)) return EXIT_FAILURE;
+	if(mode == "partial" && !reject_partial_initialization(argc, argv)) return EXIT_FAILURE;
 #else
 	if(mode == "partial") return EXIT_FAILURE;
 #endif
