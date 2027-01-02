@@ -8,6 +8,8 @@
 
 #include "test_utils.h"
 
+#include <cassert>
+#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
@@ -416,9 +418,9 @@ class executor_test_context final : private executor::delegate {
 
 	void notify_scheduler_idle(const bool is_idle) { m_executor->notify_scheduler_idle(is_idle); }
 
-	std::chrono::nanoseconds get_starvation_time() const { return m_executor->get_starvation_time(); }
+	std::chrono::nanoseconds get_starvation_time() const { return m_executor->get_times().starvation; }
 
-	std::chrono::nanoseconds get_active_time() const { return m_executor->get_active_time(); }
+	std::chrono::nanoseconds get_active_time() const { return m_executor->get_times().active; }
 
 	/// Submits a barrier epoch instruction and waits for it to complete.
 	void barrier() {
@@ -440,6 +442,8 @@ class executor_test_context final : private executor::delegate {
 	operations_log finish() {
 		CHECK(m_executor != nullptr);
 		epoch(epoch_action::shutdown, instruction_garbage{});
+		m_executor->join();
+		m_final_times = m_executor->get_times();
 		m_executor.reset();
 
 		// Catch2 assertions can race each other when called from the executor and the test thread concurrently.
@@ -455,6 +459,11 @@ class executor_test_context final : private executor::delegate {
 			if(const auto device = std::get_if<ops::device_alloc>(&op)) { check_alloc(*device); }
 		}
 		return std::move(m_log);
+	}
+
+	executor_times get_final_times() const {
+		assert(m_executor == nullptr);
+		return m_final_times;
 	}
 
 	task_id get_last_epoch() { return m_last_epoch_reached.load(std::memory_order_relaxed); }
@@ -475,6 +484,7 @@ class executor_test_context final : private executor::delegate {
 	task_id m_next_task_id = 0;
 	std::vector<std::unique_ptr<instruction>> m_instructions; // we need to guarantee liveness as long as the executor thread is around
 	std::unique_ptr<executor> m_executor;
+	executor_times m_final_times;
 	std::atomic<size_t> m_last_horizon_reached{0};
 	std::atomic<size_t> m_last_epoch_reached{0};
 	operations_log m_log;                      // mutated by executor thread - do not access before shutdown!
@@ -1052,6 +1062,22 @@ TEST_CASE("live_executor tracks starvation time", "[executor]") {
 		ectx.finish();
 		CHECK(st == std::chrono::nanoseconds(0));
 	}
+}
+
+TEST_CASE("executor shutdown includes the final active interval", "[executor]") {
+	using namespace std::chrono_literals;
+	const auto type = GENERATE(executor_type::live, executor_type::dry_run);
+	executor_test_context ectx(type);
+	ectx.init();
+	ectx.delay(10ms);
+	ectx.finish();
+	const auto times = ectx.get_final_times();
+	if(type == executor_type::live) {
+		CHECK(times.active >= 10ms);
+	} else {
+		CHECK(times.active == 0ns);
+	}
+	CHECK(times.starvation == 0ns);
 }
 
 TEST_CASE("live_executor tracks active time", "[executor]") {

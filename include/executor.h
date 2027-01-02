@@ -14,6 +14,11 @@ class instruction;
 struct outbound_pilot;
 class reducer;
 
+struct executor_times {
+	std::chrono::nanoseconds active{};     ///< Time spent processing instructions.
+	std::chrono::nanoseconds starvation{}; ///< Time waiting for instructions while the scheduler was busy.
+};
+
 /// An executor processes receives and processes an instruction stream to process in a background thread.
 class executor {
   public:
@@ -66,14 +71,14 @@ class executor {
 	/// Informs the executor about a change of the scheduler idle state. Required for tracking starvation time.
 	virtual void notify_scheduler_idle(const bool is_idle) = 0;
 
-	/// Returns the total time the executor has spent idle waiting for instructions while the scheduler was busy.
-	virtual std::chrono::nanoseconds get_starvation_time() const = 0;
+	/// Waits for the shutdown epoch and the executor thread to finish. May be called again by the destructor.
+	virtual void join() = 0;
 
-	/// Returns the total time the executor has spent processing instructions.
-	virtual std::chrono::nanoseconds get_active_time() const = 0;
+	/// Counters are updated independently until join() returns.
+	virtual executor_times get_times() const = 0;
 };
 
 /// Report executor activity and warn about scheduler starvation at shutdown.
-void log_executor_times(std::chrono::nanoseconds active_time, std::chrono::nanoseconds starvation_time);
+void log_executor_times(executor_times times);
 
 } // namespace celerity::detail

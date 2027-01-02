@@ -948,9 +948,7 @@ live_executor::live_executor(std::unique_ptr<backend> backend, std::unique_ptr<c
     : m_root_comm(std::move(root_comm)), m_impl(std::make_unique<impl>(std::move(backend), m_root_comm.get(), m_submission_queue, dlg, policy)),
       m_thread(&live_executor::thread_main, this) {}
 
-live_executor::~live_executor() {
-	m_thread.join(); // thread_main will exit only after executing shutdown epoch
-}
+live_executor::~live_executor() { join(); }
 
 void live_executor::track_user_allocation(const allocation_id aid, void* const ptr) {
 	m_submission_queue.push(live_executor_detail::user_allocation_transfer{aid, ptr});
@@ -974,9 +972,13 @@ void live_executor::notify_scheduler_idle(const bool is_idle) {
 	m_submission_queue.push(live_executor_detail::scheduler_idle_state_change{.is_idle = is_idle});
 }
 
-std::chrono::nanoseconds live_executor::get_starvation_time() const { return std::chrono::nanoseconds(m_impl->total_starvation_time.load()); }
+void live_executor::join() {
+	if(m_thread.joinable()) { m_thread.join(); }
+}
 
-std::chrono::nanoseconds live_executor::get_active_time() const { return std::chrono::nanoseconds(m_impl->total_active_time.load()); }
+executor_times live_executor::get_times() const {
+	return {.active = std::chrono::nanoseconds(m_impl->total_active_time.load()), .starvation = std::chrono::nanoseconds(m_impl->total_starvation_time.load())};
+}
 
 void live_executor::thread_main() {
 	name_and_pin_and_order_this_thread(named_threads::thread_type::executor);

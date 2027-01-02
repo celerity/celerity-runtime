@@ -70,9 +70,9 @@ class live_executor final : public executor {
 
 	void notify_scheduler_idle(const bool is_idle) override;
 
-	std::chrono::nanoseconds get_starvation_time() const override;
+	void join() override;
 
-	std::chrono::nanoseconds get_active_time() const override;
+	executor_times get_times() const override;
 
   private:
 	friend struct executor_testspy;

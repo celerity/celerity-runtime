@@ -430,7 +430,9 @@ namespace detail {
 		}
 	}
 
-	void log_executor_times(const std::chrono::nanoseconds active_time, const std::chrono::nanoseconds starvation_time) {
+	void log_executor_times(const executor_times times) {
+		const auto active_time = times.active;
+		const auto starvation_time = times.starvation;
 		const auto ratio = active_time.count() == 0 ? 0.0 : static_cast<double>(starvation_time.count()) / static_cast<double>(active_time.count());
 		CELERITY_DEBUG(
 		    "Executor active time: {:.1f}. Starvation time: {:.1f} ({:.1f}%).", as_sub_second(active_time), as_sub_second(starvation_time), 100.0 * ratio);
@@ -457,19 +459,20 @@ namespace detail {
 		// Create and await the shutdown epoch
 		sync(epoch_action::shutdown);
 
-		log_executor_times(m_exec->get_active_time(), m_exec->get_starvation_time());
-
 		// The shutdown epoch is, by definition, the last task (and command / instruction) issued. The executor can reach it while the scheduler
 		// is still notifying the executor's submission queue. Join the scheduler to ensure that the last submit has returned before destroying the
 		// queue. At this point `runtime` can stop functioning as a scheduler_delegate (which would require m_exec to be live).
 		m_schdlr->join();
+
+		// The shutdown promise can be fulfilled before the executor accounts for its final active interval.
+		m_exec->join();
+		log_executor_times(m_exec->get_times());
 		m_exec.reset();
 
 		// task_manager passes newly generated tasks to the scheduler through its delegate (the runtime), so we destroy the task manager first.
 		m_task_mngr.reset();
 
-		// ~executor() joins its thread after notifying the scheduler that the shutdown epoch has been reached. This notification therefore
-		// happens-before the destructor returns, and `runtime` can stop functioning as an executor_delegate (which would require m_schdlr to be live).
+		// The executor thread has finished notifying the scheduler that the shutdown epoch has been reached.
 		// The scheduler also owns the instructions, so its graphs must remain alive until the executor thread has exited.
 		m_schdlr.reset();
 

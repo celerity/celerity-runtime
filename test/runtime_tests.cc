@@ -1072,7 +1072,7 @@ namespace detail {
 		                     "[0-9]+\\.[0-9] .{0,2}s. This may indicate that your application is scheduler-bound. If you are interleaving Celerity tasks "
 		                     "with other work, try flushing the queue.";
 		if(warn) { test_utils::allow_higher_level_log_messages(log_level::warn, warning); }
-		log_executor_times(active, starved);
+		log_executor_times({.active = active, .starvation = starved});
 		CHECK(test_utils::log_matches(log_level::warn, warning) == warn);
 		if(active == 0ms) { CHECK(test_utils::log_contains_exact(log_level::debug, "Executor active time: 0.0 s. Starvation time: 0.0 s (0.0%).")); }
 		if(starved == 21ms) { CHECK(test_utils::log_contains_exact(log_level::debug, "Executor active time: 100.0 ms. Starvation time: 21.0 ms (21.0%).")); }
