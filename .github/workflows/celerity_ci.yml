@@ -125,14 +125,23 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      # We limit DPC++ to Level-Zero devices (instead of e.g. also showing OpenCL or CUDA devices).
-      # Most importantly, despite its naming, this currently also avoids the "Unified Runtime over Level-Zero", which
-      # doesn't seem to be quite ready for production use yet (= it crashes).
       - name: Set environment variables
         run: |
-          echo "container-workspace=$GITHUB_WORKSPACE" > $GITHUB_ENV
-          echo "ONEAPI_DEVICE_SELECTOR=level_zero:*" >> $GITHUB_ENV
-          echo "SIMSYCL_SYSTEM=$GITHUB_WORKSPACE/ci/simsycl-system.json" >> $GITHUB_ENV
+          echo "container-workspace=$GITHUB_WORKSPACE" > "$GITHUB_ENV"
+          echo "SIMSYCL_SYSTEM=$GITHUB_WORKSPACE/ci/simsycl-system.json" >> "$GITHUB_ENV"
+      - name: Configure Level Zero for DPC++
+        if: matrix.sycl == 'dpcpp'
+        run: |
+          # We limit DPC++ to Level Zero devices (instead of e.g. also showing OpenCL or CUDA devices).
+          echo "ONEAPI_DEVICE_SELECTOR=level_zero:*" >> "$GITHUB_ENV"
+          # With regular command lists, concurrent copies from two Arc A770s to disjoint parts of the same
+          # host cache line can leave stale data even after both copies complete. See docs/platform-support.md.
+          echo "UR_L0_USE_IMMEDIATE_COMMANDLISTS=1" >> "$GITHUB_ENV"
+          # This adapter checks its D2D option for host copies too. On Arc, use the copy engine for
+          # strided transfers such as the two-rank transpose in distr_io.
+          if grep -Fq ' @ 44c58bb0c5e9bf2ff3c2b47b123672fc67b4697f ' /VERSION; then
+            echo "UR_L0_USE_COPY_ENGINE_FOR_D2D_COPY=1" >> "$GITHUB_ENV"
+          fi
       - name: Print exact SYCL revision used for this CI run
         run: cat /VERSION
       - uses: actions/checkout@v4

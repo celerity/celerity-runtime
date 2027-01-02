@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <type_traits>
@@ -28,7 +29,7 @@ class async_event_impl {
 	/// void* return type on async_event_impl is somewhat leaky, but we don't gain much by wrapping it in a std::any.
 	virtual void* get_result() { return nullptr; }
 
-	/// Returns the time execution time as measured if profiling was enabled in the issuing component. Requires `is_complete()` to be true.
+	/// Returns the execution time as measured if profiling was enabled in the issuing component. Requires `is_complete()` to be true.
 	virtual std::optional<std::chrono::nanoseconds> get_native_execution_time() { return std::nullopt; }
 };
 
@@ -62,9 +63,12 @@ class [[nodiscard]] async_event {
 		return m_impl->get_result();
 	}
 
-	std::optional<std::chrono::nanoseconds> get_native_execution_time() const {
+	/// Best-effort timing for trace logging and Tracy. A failed diagnostic must not unwind the executor thread.
+	std::optional<std::chrono::nanoseconds> get_native_execution_time() const noexcept {
 		assert(m_impl != nullptr);
-		return m_impl->get_native_execution_time();
+		try {
+			return m_impl->get_native_execution_time();
+		} catch(...) { return std::nullopt; }
 	}
 
   private:
@@ -81,5 +85,11 @@ async_event make_async_event(CtorParams&&... ctor_args) {
 /// Shortcut to create an `async_event(complete_event)`.
 inline async_event make_complete_event() { return make_async_event<complete_event>(); }
 inline async_event make_complete_event(void* const result) { return make_async_event<complete_event>(result); }
+
+/// SYCL profiling counters are unsigned. Only report an interval representable by the signed duration type.
+inline std::optional<std::chrono::nanoseconds> native_execution_duration(const uint64_t start, const uint64_t end) {
+	if(end < start || end - start > static_cast<uint64_t>(std::chrono::nanoseconds::max().count())) return std::nullopt;
+	return std::chrono::nanoseconds(end - start);
+}
 
 } // namespace celerity::detail

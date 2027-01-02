@@ -25,3 +25,7 @@ for e in "${!SYSTEM_TESTS[@]}"; do
         mpirun --bind-to none -n ${n} bash /root/capture-backtrace.sh "$CMD" || exit 1
     done
 done
+
+for mode in exit shutdown retry partial; do
+    mpirun --bind-to none -n 2 bash /root/capture-backtrace.sh ./test/system/runtime_startup "$mode" || exit 1
+done

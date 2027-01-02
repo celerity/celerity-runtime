@@ -6,6 +6,7 @@
 #include "closure_hydrator.h"
 #include "dense_map.h"
 #include "grid.h"
+#include "log.h"
 #include "named_threads.h"
 #include "nd_memory.h"
 #include "system_info.h"
@@ -39,9 +40,16 @@ namespace celerity::detail::sycl_backend_detail {
 bool sycl_event::is_complete() { return m_last.get_info<sycl::info::event::command_execution_status>() == sycl::info::event_command_status::complete; }
 
 std::optional<std::chrono::nanoseconds> sycl_event::get_native_execution_time() {
-	if(!m_first.has_value()) return std::nullopt; // avoid the cost of throwing + catching a sycl exception by when profiling is disabled
-	return std::chrono::nanoseconds(m_last.get_profiling_info<sycl::info::event_profiling::command_end>() //
-	                                - m_first->get_profiling_info<sycl::info::event_profiling::command_start>());
+	if(!m_first.has_value()) return std::nullopt;
+	try {
+		const auto start = m_first->get_profiling_info<sycl::info::event_profiling::command_start>();
+		const auto end = m_last.get_profiling_info<sycl::info::event_profiling::command_end>();
+		return native_execution_duration(start, end);
+	} catch(const std::exception& e) {
+		m_first.reset();
+		CELERITY_DEBUG("SYCL event timing unavailable: {}", e.what());
+		return std::nullopt;
+	}
 }
 
 void delayed_async_event::state::set_value(async_event event) {
@@ -117,6 +125,7 @@ struct sycl_backend::impl {
 		std::vector<sycl::queue> queues;
 		std::optional<detail::thread_queue> submission_thread;
 		std::atomic_flag active_async_error_check; // since c++20 atomic_flag is set to clear by default (false)
+		bool profiling = false;                    ///< profiling is configured and the device supports it
 
 		device_state() = default;
 		explicit device_state(const sycl::device& dev) : sycl_device(dev), sycl_context(sycl_device) {}
@@ -153,6 +162,9 @@ struct sycl_backend::impl {
 		system.memories[host_memory_id].copy_peers.set(user_memory_id);
 		system.memories[user_memory_id].copy_peers.set(host_memory_id);
 		for(device_id did = 0; did < devices.size(); ++did) {
+			// Requesting profiling from a queue whose device lacks this aspect is an error in SYCL, so such devices run without native timing.
+			this->devices[did].profiling = config.profiling && devices[did].has(sycl::aspect::queue_profiling);
+			if(config.profiling && !this->devices[did].profiling) { CELERITY_DEBUG("Native timing disabled on D{} because it lacks queue profiling", did); }
 			const memory_id mid = first_device_memory_id + did;
 			system.devices[did].native_memory = mid;
 			system.memories[mid].copy_peers.set(mid);
@@ -172,7 +184,7 @@ struct sycl_backend::impl {
 		auto& device = devices[did];
 		assert(lane <= device.queues.size());
 		if(lane == device.queues.size()) {
-			const auto properties = config.profiling ? sycl::property_list{sycl::property::queue::enable_profiling{}, sycl::property::queue::in_order{}}
+			const auto properties = device.profiling ? sycl::property_list{sycl::property::queue::enable_profiling{}, sycl::property::queue::in_order{}}
 			                                         : sycl::property_list{sycl::property::queue::in_order{}};
 			device.queues.emplace_back(device.sycl_device, sycl::async_handler(sycl_backend_detail::report_errors), properties);
 		}
@@ -283,7 +295,7 @@ async_event sycl_backend::enqueue_device_kernel(const device_id device, const si
 			launch_hydrated(sycl_cgh, execution_range, reduction_ptrs);
 		});
 		sycl_backend_detail::flush(queue);
-		return make_async_event<sycl_backend_detail::sycl_event>(std::move(event), m_impl->config.profiling);
+		return make_async_event<sycl_backend_detail::sycl_event>(std::move(event), is_profiling_enabled(device));
 	});
 }
 
@@ -337,7 +349,7 @@ async_event celerity::detail::sycl_backend::enqueue_device_work(
 	return async_event;
 }
 
-bool sycl_backend::is_profiling_enabled() const { return m_impl->config.profiling; }
+bool sycl_backend::is_profiling_enabled(const device_id device) const { return m_impl->devices[device].profiling; }
 
 std::vector<sycl_backend_type> sycl_backend_enumerator::compatible_backends(const sycl::device& device) const {
 	std::vector<backend_type> backends{backend_type::generic};

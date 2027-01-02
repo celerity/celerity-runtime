@@ -26,6 +26,9 @@ struct runtime_testspy {
 
 	static task_id get_latest_epoch_reached(const runtime& rt);
 
+	/// Exercise application startup with a backend that throws after device selection.
+	static void fail_backend_initialization(int* argc, char*** argv);
+
 	static std::string print_task_graph(runtime& rt);
 	static std::string print_command_graph(const node_id local_nid, runtime& rt);
 	static std::string print_instruction_graph(runtime& rt);

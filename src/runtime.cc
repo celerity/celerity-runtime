@@ -6,6 +6,7 @@
 #include "cgf_diagnostics.h"
 #include "command_graph_generator.h"
 #include "dry_run_executor.h"
+#include "executor.h"
 #include "host_object.h"
 #include "instruction_graph_generator.h"
 #include "live_executor.h"
@@ -35,6 +36,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <future>
 #include <limits>
 #include <memory>
@@ -87,7 +89,8 @@ namespace detail {
 
 	class runtime::impl final : public runtime, private task_manager::delegate, private scheduler::delegate, private executor::delegate {
 	  public:
-		impl(int* argc, char** argv[], const devices_or_selector& user_devices_or_selector);
+		using backend_factory = decltype(&make_sycl_backend);
+		impl(int* argc, char** argv[], const devices_or_selector& user_devices_or_selector, backend_factory create_backend = make_sycl_backend);
 
 		impl(const runtime::impl&) = delete;
 		impl(runtime::impl&&) = delete;
@@ -277,7 +280,7 @@ namespace detail {
 #endif // CELERITY_ENABLE_MPI
 	}
 
-	runtime::impl::impl(int* argc, char** argv[], const devices_or_selector& user_devices_or_selector) {
+	runtime::impl::impl(int* argc, char** argv[], const devices_or_selector& user_devices_or_selector, const backend_factory create_backend) {
 		m_application_thread = std::this_thread::get_id();
 
 		m_cfg = std::make_unique<config>(argc, argv);
@@ -329,16 +332,18 @@ namespace detail {
 			}
 		}
 
-		cgf_diagnostics::make_available();
-
 		std::vector<sycl::device> devices;
-		{
-			CELERITY_DETAIL_TRACY_ZONE_SCOPED("runtime::select_devices", runtime_select_devices);
-			devices = std::visit([&](const auto& value) { return select_devices(host_cfg, value, sycl::platform::get_platforms()); }, user_devices_or_selector);
-			assert(!devices.empty()); // postcondition of select_devices
-		}
+		std::unique_ptr<backend> backend;
+		system_info system;
+		std::exception_ptr device_error;
+		try {
+			{
+				CELERITY_DETAIL_TRACY_ZONE_SCOPED("runtime::select_devices", runtime_select_devices);
+				devices =
+				    std::visit([&](const auto& value) { return select_devices(host_cfg, value, sycl::platform::get_platforms()); }, user_devices_or_selector);
+				assert(!devices.empty()); // postcondition of select_devices
+			}
 
-		{
 			const auto& pin_cfg = m_cfg->get_thread_pinning_config();
 			const thread_pinning::runtime_configuration thread_pinning_cfg{
 			    .enabled = pin_cfg.enabled,
@@ -351,12 +356,23 @@ namespace detail {
 			};
 			m_thread_pinner = std::make_unique<thread_pinning::thread_pinner>(thread_pinning_cfg);
 			name_and_pin_and_order_this_thread(named_threads::thread_type::application);
-		}
 
-		const sycl_backend::configuration backend_config = {
-		    .per_device_submission_threads = m_cfg->should_use_backend_device_submission_threads(), .profiling = m_cfg->should_enable_device_profiling()};
-		auto backend = make_sycl_backend(select_backend(sycl_backend_enumerator{}, devices), devices, backend_config);
-		const auto system = backend->get_system_info(); // backend is about to be moved
+			const sycl_backend::configuration backend_config = {
+			    .per_device_submission_threads = m_cfg->should_use_backend_device_submission_threads(), .profiling = m_cfg->should_enable_device_profiling()};
+			backend = create_backend(select_backend(sycl_backend_enumerator{}, devices), devices, backend_config);
+			system = backend->get_system_info(); // backend is about to be moved
+		} catch(...) { device_error = std::current_exception(); }
+#if CELERITY_ENABLE_MPI
+		// Both selection and backend construction can fail on just one node. Agree before duplicating MPI_COMM_WORLD,
+		// otherwise a caller that retries or exits would enter a different collective from the other nodes.
+		if(world_size > 1) {
+			const int local_failure = device_error ? 1 : 0;
+			int any_failure = 0;
+			MPI_Allreduce(&local_failure, &any_failure, 1, MPI_INT, MPI_LOR, MPI_COMM_WORLD);
+			if(any_failure != 0 && !device_error) { throw std::runtime_error("Device initialization failed on another node"); }
+		}
+#endif
+		if(device_error) { std::rethrow_exception(device_error); }
 
 		if(m_cfg->is_dry_run()) {
 			m_exec = std::make_unique<dry_run_executor>(static_cast<executor::delegate*>(this));
@@ -394,7 +410,7 @@ namespace detail {
 		    CELERITY_ACCESS_PATTERN_DIAGNOSTICS ? error_policy::log_error : error_policy::ignore;
 		schdlr_policy.instruction_graph_generator.unsafe_oversubscription_error = error_policy::log_warning;
 
-		// The scheduler references tasks by pointer, so we make sure its lifetime is shorter than the task_manager's.
+		// The scheduler references tasks by pointer, so the task graph (m_tdag) that owns them must outlive the scheduler.
 		m_schdlr = std::make_unique<scheduler>(
 		    m_num_nodes, m_local_nid, system, static_cast<scheduler::delegate*>(this), m_command_recorder.get(), m_instruction_recorder.get(), schdlr_policy);
 		if(m_cfg->get_lookahead() != experimental::lookahead::automatic) { m_schdlr->set_lookahead(m_cfg->get_lookahead()); }
@@ -403,12 +419,28 @@ namespace detail {
 		m_task_mngr->generate_epoch_task(epoch_action::init);
 
 		m_num_local_devices = system.devices.size();
+
+		// If device selection fails, a subsequent attempt to initialize the runtime must find no active diagnostics on this thread.
+		cgf_diagnostics::make_available();
 	}
 
 	void runtime::impl::require_call_from_application_thread() const {
 		if(std::this_thread::get_id() != m_application_thread) {
 			utils::panic("Celerity runtime, queue, handler, buffer and host_object types must only be constructed, used, and destroyed from the "
 			             "application thread. Make sure that you did not accidentally capture one of these types in a host_task.");
+		}
+	}
+
+	void log_executor_times(const executor_times times) {
+		const auto active_time = times.active;
+		const auto starvation_time = times.starvation;
+		const auto ratio = active_time.count() == 0 ? 0.0 : static_cast<double>(starvation_time.count()) / static_cast<double>(active_time.count());
+		CELERITY_DEBUG(
+		    "Executor active time: {:.1f}. Starvation time: {:.1f} ({:.1f}%).", as_sub_second(active_time), as_sub_second(starvation_time), 100.0 * ratio);
+		if(active_time > std::chrono::milliseconds(5) && ratio > 0.2) {
+			CELERITY_WARN("The executor was starved for instructions for {:.1f}, or {:.1f}% of the total active time of {:.1f}. This may indicate that "
+			              "your application is scheduler-bound. If you are interleaving Celerity tasks with other work, try flushing the queue.",
+			    as_sub_second(starvation_time), 100.0 * ratio, as_sub_second(active_time));
 		}
 	}
 
@@ -428,26 +460,21 @@ namespace detail {
 		// Create and await the shutdown epoch
 		sync(epoch_action::shutdown);
 
-		const auto starvation_time = m_exec->get_starvation_time();
-		const auto active_time = m_exec->get_active_time();
-		const auto ratio = static_cast<double>(starvation_time.count()) / static_cast<double>(active_time.count());
-		CELERITY_DEBUG(
-		    "Executor active time: {:.1f}. Starvation time: {:.1f} ({:.1f}%).", as_sub_second(active_time), as_sub_second(starvation_time), 100.0 * ratio);
-		if(active_time > std::chrono::milliseconds(5) && ratio > 0.2) {
-			CELERITY_WARN("The executor was starved for instructions for {:.1f}, or {:.1f}% of the total active time of {:.1f}. This may indicate that "
-			              "your application is scheduler-bound. If you are interleaving Celerity tasks with other work, try flushing the queue.",
-			    as_sub_second(starvation_time), 100.0 * ratio, as_sub_second(active_time));
-		}
+		// The shutdown epoch is, by definition, the last task (and command / instruction) issued. The executor can reach it while the scheduler
+		// is still notifying the executor's submission queue. Join the scheduler to ensure that the last submit has returned before destroying the
+		// queue. At this point `runtime` can stop functioning as a scheduler_delegate (which would require m_exec to be live).
+		m_schdlr->join();
 
-		// The shutdown epoch is, by definition, the last task (and command / instruction) issued. Since it has now completed, no more scheduler -> executor
-		// traffic will occur, and `runtime` can stop functioning as a scheduler_delegate (which would require m_exec to be live).
+		// The shutdown promise can be fulfilled before the executor accounts for its final active interval.
+		m_exec->join();
+		log_executor_times(m_exec->get_times());
 		m_exec.reset();
 
-		// task_manager references the scheduler as its delegate, so we destroy it first.
+		// task_manager passes newly generated tasks to the scheduler through its delegate (the runtime), so we destroy the task manager first.
 		m_task_mngr.reset();
 
-		// ~executor() joins its thread after notifying the scheduler that the shutdown epoch has been reached, which means that this notification is
-		// sequenced-before the destructor return, and `runtime` can now stop functioning as an executor_delegate (which would require m_schdlr to be live).
+		// The executor thread has finished notifying the scheduler that the shutdown epoch has been reached.
+		// The scheduler also owns the instructions, so its graphs must remain alive until the executor thread has exited.
 		m_schdlr.reset();
 
 		// With scheduler and executor threads gone, all recorders can be safely accessed from the runtime / application thread
@@ -481,8 +508,6 @@ namespace detail {
 		m_task_recorder.reset();
 
 		cgf_diagnostics::teardown();
-
-		if(!s_test_mode) { mpi_finalize_once(); }
 	}
 
 	task_id runtime::impl::submit(raw_command_group&& cg) {
@@ -517,7 +542,9 @@ namespace detail {
 	void runtime::impl::maybe_prune_task_graph() {
 		require_call_from_application_thread();
 
-		const auto current_epoch = m_latest_epoch_reached.load(std::memory_order_relaxed);
+		// Pair with the executor's release when publishing an epoch. The scheduler's accesses to earlier tasks
+		// precede execution of this epoch and must happen before the application thread destroys those tasks.
+		const auto current_epoch = m_latest_epoch_reached.load(std::memory_order_acquire);
 		if(current_epoch > m_last_epoch_pruned_before) {
 			m_tdag.erase_before_epoch(current_epoch);
 			m_last_epoch_pruned_before = current_epoch;
@@ -575,14 +602,16 @@ namespace detail {
 
 	void runtime::impl::on_scheduler_idle() {
 		CELERITY_TRACE("Scheduler is idle");
-		// The executor may have already been destroyed if we are currently shutting down
-		if(m_exec != nullptr) { m_exec->notify_scheduler_idle(true); }
+		// The scheduler stops reporting state changes once it has submitted the shutdown epoch.
+		assert(m_exec != nullptr);
+		m_exec->notify_scheduler_idle(true);
 	}
 
 	void runtime::impl::on_scheduler_busy() {
 		CELERITY_TRACE("Scheduler is busy");
-		// The executor may have already been destroyed if we are currently shutting down
-		if(m_exec != nullptr) { m_exec->notify_scheduler_idle(false); }
+		// Processing the completion of the shutdown epoch must not send another notification to the executor.
+		assert(m_exec != nullptr);
+		m_exec->notify_scheduler_idle(false);
 	}
 
 	// executor::delegate
@@ -592,7 +621,7 @@ namespace detail {
 		assert(m_latest_epoch_reached.load(std::memory_order::relaxed) < horizon_tid); // relaxed: written only by this thread
 
 		if(m_latest_horizon_reached.has_value()) {
-			m_latest_epoch_reached.store(*m_latest_horizon_reached, std::memory_order_relaxed);
+			m_latest_epoch_reached.store(*m_latest_horizon_reached, std::memory_order_release);
 			m_schdlr->notify_epoch_reached(*m_latest_horizon_reached);
 		}
 		m_latest_horizon_reached = horizon_tid;
@@ -603,7 +632,7 @@ namespace detail {
 		assert(!m_latest_horizon_reached || *m_latest_horizon_reached < epoch_tid);
 		assert(epoch_tid == 0 || m_latest_epoch_reached.load(std::memory_order_relaxed) < epoch_tid);
 
-		m_latest_epoch_reached.store(epoch_tid, std::memory_order_relaxed);
+		m_latest_epoch_reached.store(epoch_tid, std::memory_order_release);
 		m_schdlr->notify_epoch_reached(epoch_tid);
 		m_latest_horizon_reached = std::nullopt; // Any non-applied horizon is now behind the epoch and will therefore never become an epoch itself
 	}
@@ -701,20 +730,25 @@ namespace detail {
 	runtime runtime::s_instance; // definition of static member
 
 	void runtime::mpi_initialize_once(int* argc, char*** argv) {
+		assert(!s_mpi_finalized);
+		if(s_mpi_initialized) return; // A previous attempt at starting the runtime failed after MPI_Init_thread.
 #if CELERITY_ENABLE_MPI
 		CELERITY_DETAIL_TRACY_ZONE_SCOPED_V("mpi::init", mpi_init, "MPI_Init");
-		assert(!s_mpi_initialized);
 		int provided = -1;
 		MPI_Init_thread(argc, argv, MPI_THREAD_MULTIPLE, &provided);
 		assert(provided == MPI_THREAD_MULTIPLE);
+		// Even if device selection fails, the process must eventually finalize MPI. On successful initialization we register
+		// shutdown() afterwards, so that all runtime objects are destroyed before MPI is finalized.
+		if(!s_test_mode) { std::atexit(mpi_finalize_once); }
 #endif // CELERITY_ENABLE_MPI
 		s_mpi_initialized = true;
 	}
 
 	void runtime::mpi_finalize_once() {
+		if(!s_mpi_initialized || s_mpi_finalized) return;
 #if CELERITY_ENABLE_MPI
 		CELERITY_DETAIL_TRACY_ZONE_SCOPED_V("mpi::finalize", mpi_finalize, "MPI_Finalize");
-		assert(s_mpi_initialized && !s_mpi_finalized && (!s_test_mode || !has_instance()));
+		assert(!has_instance());
 		MPI_Finalize();
 #endif // CELERITY_ENABLE_MPI
 		s_mpi_finalized = true;
@@ -722,6 +756,7 @@ namespace detail {
 
 	void runtime::init(int* argc, char** argv[], const devices_or_selector& user_devices_or_selector) {
 		assert(!has_instance());
+		if(s_mpi_finalized) { throw std::logic_error("The Celerity runtime cannot be re-initialized after shutdown."); }
 		s_instance.m_impl = std::make_unique<runtime::impl>(argc, argv, user_devices_or_selector);
 		if(!s_test_mode) { atexit(shutdown); }
 	}
@@ -731,7 +766,11 @@ namespace detail {
 		return s_instance;
 	}
 
-	void runtime::shutdown() { s_instance.m_impl.reset(); }
+	void runtime::shutdown() {
+		// Destroy all communicators before finalizing MPI, even when shutting down explicitly.
+		s_instance.m_impl.reset();
+		if(!s_test_mode) { mpi_finalize_once(); }
+	}
 
 	task_id runtime::submit(raw_command_group&& cg) { return m_impl->submit(std::move(cg)); }
 

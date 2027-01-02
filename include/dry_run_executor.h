@@ -37,8 +37,8 @@ class dry_run_executor final : public executor {
 
 	void notify_scheduler_idle(bool is_idle) override;
 
-	std::chrono::nanoseconds get_starvation_time() const override;
-	std::chrono::nanoseconds get_active_time() const override;
+	void join() override;
+	executor_times get_times() const override;
 
   private:
 	using host_object_transfer = std::pair<host_object_id, std::unique_ptr<host_object_instance>>;

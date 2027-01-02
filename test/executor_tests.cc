@@ -8,8 +8,13 @@
 
 #include "test_utils.h"
 
+#include <cassert>
+#include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <mutex>
+#include <stdexcept>
+#include <variant>
 
 using namespace celerity;
 using namespace celerity::detail;
@@ -185,10 +190,12 @@ class mock_exec_communicator final : public communicator {
 	operations_log* m_log;
 };
 
-/// Mock backend implementation that collects an `operations_log` and does some lightweight checking on operation arguments.
+/// Mock backend implementation that collects an `operations_log` for lightweight checking of operation arguments on the test thread.
 class mock_backend final : public backend {
   public:
-	mock_backend(const system_info& system, operations_log* const log) : m_system(system), m_log(log) {}
+	using alloc_event_factory = std::function<async_event(void*)>;
+	mock_backend(const system_info& system, operations_log* const log, alloc_event_factory alloc_event)
+	    : m_system(system), m_log(log), m_alloc_event(std::move(alloc_event)) {}
 
 	const system_info& get_system_info() const override { return m_system; }
 
@@ -200,6 +207,7 @@ class mock_backend final : public backend {
 	async_event enqueue_host_alloc(const size_t size, const size_t alignment) override {
 		const auto ptr = mock_alloc(size, alignment);
 		m_log->push_back(ops::host_alloc{{size, alignment, ptr}});
+		if(m_alloc_event) { return m_alloc_event(ptr); }
 		return make_complete_event(ptr);
 	}
 
@@ -258,15 +266,14 @@ class mock_backend final : public backend {
 	system_info m_system;
 	uintptr_t m_last_mock_alloc_address = 0;
 	operations_log* m_log;
+	alloc_event_factory m_alloc_event;
 	thread_queue m_host_queue{named_threads::task_type_test(0)}; // for host tasks with in-tact launcher (= delay tasks)
 
 	/// alloc operations must return a non-null pointer, which we simply conjure from an integer to allow tests to identify allocations in the log.
 	void* mock_alloc(const size_t size, const size_t alignment) {
-		REQUIRE(size > 0);
-		REQUIRE(alignment > 0);
-		CHECK(size >= alignment);
-		CHECK(size % alignment == 0);
-		const auto address = (m_last_mock_alloc_address + alignment) / alignment * alignment;
+		// Even an invalid alignment must make it into the log for inspection on the test thread.
+		const auto align = alignment == 0 ? size_t{1} : alignment;
+		const auto address = (m_last_mock_alloc_address + align) / align * align;
 		m_last_mock_alloc_address = address + size;
 		return reinterpret_cast<void*>(address);
 	}
@@ -312,12 +319,13 @@ struct Catch::StringMaker<executor_type> {
 /// submits individual instructions without an actual source task_graph / command_graph.
 class executor_test_context final : private executor::delegate {
   public:
-	explicit executor_test_context(const executor_type type, const live_executor::policy_set& live_policy = {}) {
+	explicit executor_test_context(
+	    const executor_type type, const live_executor::policy_set& live_policy = {}, mock_backend::alloc_event_factory alloc_event = {}) {
 		if(type == executor_type::dry_run) {
 			m_executor = std::make_unique<dry_run_executor>(static_cast<executor::delegate*>(this));
 		} else {
 			const auto system = test_utils::make_system_info(4 /* num devices */, false /* d2d copies*/);
-			auto backend = std::make_unique<mock_backend>(system, &m_log);
+			auto backend = std::make_unique<mock_backend>(system, &m_log, std::move(alloc_event));
 			auto root_comm = std::make_unique<mock_exec_communicator>(&m_log);
 			m_root_comm = root_comm.get();
 			m_executor = std::make_unique<live_executor>(std::move(backend), std::move(root_comm), static_cast<executor::delegate*>(this), live_policy);
@@ -410,9 +418,9 @@ class executor_test_context final : private executor::delegate {
 
 	void notify_scheduler_idle(const bool is_idle) { m_executor->notify_scheduler_idle(is_idle); }
 
-	std::chrono::nanoseconds get_starvation_time() const { return m_executor->get_starvation_time(); }
+	std::chrono::nanoseconds get_starvation_time() const { return m_executor->get_times().starvation; }
 
-	std::chrono::nanoseconds get_active_time() const { return m_executor->get_active_time(); }
+	std::chrono::nanoseconds get_active_time() const { return m_executor->get_times().active; }
 
 	/// Submits a barrier epoch instruction and waits for it to complete.
 	void barrier() {
@@ -434,8 +442,28 @@ class executor_test_context final : private executor::delegate {
 	operations_log finish() {
 		CHECK(m_executor != nullptr);
 		epoch(epoch_action::shutdown, instruction_garbage{});
+		m_executor->join();
+		m_final_times = m_executor->get_times();
 		m_executor.reset();
+
+		// Catch2 assertions can race each other when called from the executor and the test thread concurrently.
+		const auto check_alloc = [](const ops::common_alloc& alloc) {
+			CAPTURE(alloc.size, alloc.alignment);
+			REQUIRE(alloc.size > 0);
+			REQUIRE(alloc.alignment > 0);
+			CHECK(alloc.size >= alloc.alignment);
+			CHECK(alloc.size % alloc.alignment == 0);
+		};
+		for(const auto& op : m_log) {
+			if(const auto host = std::get_if<ops::host_alloc>(&op)) { check_alloc(*host); }
+			if(const auto device = std::get_if<ops::device_alloc>(&op)) { check_alloc(*device); }
+		}
 		return std::move(m_log);
+	}
+
+	executor_times get_final_times() const {
+		assert(m_executor == nullptr);
+		return m_final_times;
 	}
 
 	task_id get_last_epoch() { return m_last_epoch_reached.load(std::memory_order_relaxed); }
@@ -456,6 +484,7 @@ class executor_test_context final : private executor::delegate {
 	task_id m_next_task_id = 0;
 	std::vector<std::unique_ptr<instruction>> m_instructions; // we need to guarantee liveness as long as the executor thread is around
 	std::unique_ptr<executor> m_executor;
+	executor_times m_final_times;
 	std::atomic<size_t> m_last_horizon_reached{0};
 	std::atomic<size_t> m_last_epoch_reached{0};
 	operations_log m_log;                      // mutated by executor thread - do not access before shutdown!
@@ -591,6 +620,32 @@ TEST_CASE("host object lifetime is controlled by destroy_host_object_instruction
 	CHECK(destroyed);
 
 	ectx.finish();
+}
+
+TEST_CASE("live_executor retires allocations when the native timing query throws", "[executor]") {
+	struct allocation_event final : async_event_impl {
+		allocation_event(void* ptr, size_t& queries) : ptr(ptr), queries(queries) {}
+		bool is_complete() override { return true; }
+		void* get_result() override { return ptr; }
+		std::optional<std::chrono::nanoseconds> get_native_execution_time() override {
+			++queries;
+			throw std::runtime_error("Timing unavailable");
+		}
+		void* ptr;
+		size_t& queries;
+	};
+
+	// The test logger enables trace output. Inspect the event only after the executor thread has joined.
+	size_t queries = 0;
+	executor_test_context ectx(executor_type::live, {}, [&](void* ptr) { return make_async_event<allocation_event>(ptr, queries); });
+	ectx.init();
+	const allocation_id aid(host_memory_id, 1);
+	ectx.alloc(aid, 128, 8);
+	ectx.free(aid);
+	const auto log = ectx.finish();
+	CHECK(queries == 1);
+	REQUIRE(log.size() == 2);
+	CHECK(std::get<ops::host_free>(log[1]).ptr == std::get<ops::host_alloc>(log[0]).result);
 }
 
 TEST_CASE("live_executor passes correct allocations to host tasks", "[executor]") {
@@ -1007,6 +1062,22 @@ TEST_CASE("live_executor tracks starvation time", "[executor]") {
 		ectx.finish();
 		CHECK(st == std::chrono::nanoseconds(0));
 	}
+}
+
+TEST_CASE("executor shutdown includes the final active interval", "[executor]") {
+	using namespace std::chrono_literals;
+	const auto type = GENERATE(executor_type::live, executor_type::dry_run);
+	executor_test_context ectx(type);
+	ectx.init();
+	ectx.delay(10ms);
+	ectx.finish();
+	const auto times = ectx.get_final_times();
+	if(type == executor_type::live) {
+		CHECK(times.active >= 10ms);
+	} else {
+		CHECK(times.active == 0ns);
+	}
+	CHECK(times.starvation == 0ns);
 }
 
 TEST_CASE("live_executor tracks active time", "[executor]") {

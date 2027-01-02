@@ -9,6 +9,14 @@
 #include "copy_test_utils.h"
 #include "test_utils.h"
 
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+
+#if CELERITY_SYCL_IS_SIMSYCL
+#include <simsycl/system.hh>
+#endif
+
 using namespace celerity;
 using namespace celerity::detail;
 
@@ -390,12 +398,77 @@ TEST_CASE("SYCL backend enumerator classifies backends correctly", "[backend]") 
 	CHECK(sycl_backend_enumerator().get_priority(sycl_backend_type::cuda) > sycl_backend_enumerator().get_priority(sycl_backend_type::generic));
 }
 
-TEST_CASE("backends report execution time iff profiling is enabled", "[backend]") {
+TEST_CASE("a failed native timing query does not interrupt execution", "[backend]") {
+	struct failing_event final : async_event_impl {
+		bool is_complete() override { return true; }
+		std::optional<std::chrono::nanoseconds> get_native_execution_time() override { throw std::runtime_error("Timing unavailable"); }
+	};
+	const auto event = make_async_event<failing_event>();
+	CHECK(event.is_complete());
+	CHECK_FALSE(event.get_native_execution_time().has_value());
+}
+
+TEST_CASE("native event intervals must be ordered and representable", "[backend]") {
+	CHECK(native_execution_duration(42, 42) == std::chrono::nanoseconds::zero());
+	CHECK(native_execution_duration(0, 7) == std::chrono::nanoseconds(7));
+	CHECK_FALSE(native_execution_duration(7, 0));
+	CHECK_FALSE(native_execution_duration(0, std::numeric_limits<uint64_t>::max()));
+}
+
+#if CELERITY_SYCL_IS_SIMSYCL
+TEST_CASE("queue profiling support is checked separately for each device", "[backend]") {
+	const struct restore_system {
+		restore_system() = default;
+		restore_system(const restore_system&) = delete;
+		restore_system(restore_system&&) = delete;
+		restore_system& operator=(const restore_system&) = delete;
+		restore_system& operator=(restore_system&&) = delete;
+		~restore_system() { simsycl::configure_system(simsycl::get_default_system_config()); }
+	} restore;
+	auto system = simsycl::builtin_system;
+	for(auto& [id, device] : system.devices) {
+		std::erase(device.aspects, sycl::aspect::queue_profiling);
+		device.queue_profiling = false;
+	}
+	system.devices.emplace("timed", simsycl::builtin_device);
+	simsycl::configure_system(system);
+	const auto devices = sycl::device::get_devices(sycl::info::device_type::gpu);
+	REQUIRE(devices.size() >= 2);
+	REQUIRE(std::count_if(devices.begin(), devices.end(), [](const auto& device) { return device.has(sycl::aspect::queue_profiling); }) == 1);
+	auto backend = make_sycl_backend(sycl_backend_type::generic, devices, {.profiling = true});
+	CHECK(test_utils::log_contains_substring(log_level::debug, "Native timing disabled on D"));
+
+	for(device_id did = 0; did < devices.size(); ++did) {
+		const bool timed = devices[did].has(sycl::aspect::queue_profiling);
+		CAPTURE(did, timed);
+		auto kernel = backend->enqueue_device_kernel(
+		    did, 0, [](sycl::handler& cgh, const box<3>&, const std::vector<void*>&) { cgh.single_task([] {}); }, {}, box_cast<3>(box<0>()), {});
+		test_utils::await(kernel);
+		CHECK(kernel.get_native_execution_time().has_value() == timed);
+
+		auto* src = backend_alloc(*backend, std::nullopt, sizeof(int), alignof(int));
+		auto* dest = backend_alloc(*backend, did, sizeof(int), alignof(int));
+		*static_cast<int*>(src) = 42;
+		auto copy = backend->enqueue_device_copy(did, 0, src, dest, linearized_layout(0), linearized_layout(0), box_cast<3>(box<0>()), sizeof(int));
+		test_utils::await(copy);
+		CHECK(copy.get_native_execution_time().has_value() == timed);
+		backend_free(*backend, did, dest);
+		backend_free(*backend, std::nullopt, src);
+	}
+	auto host = backend->enqueue_host_task(0, [](const range<3>&, const box<3>&, const communicator*) {}, {}, ones, box_cast<3>(box<0>()), nullptr);
+	test_utils::await(host);
+	CHECK(host.get_native_execution_time().has_value());
+}
+#endif
+
+TEST_CASE("backends report execution time when profiling is enabled and supported", "[backend]") {
 	test_utils::allow_backend_fallback_warnings();
 
 	const auto enable_profiling = static_cast<bool>(GENERATE(values({0, 1})));
 	const auto [backend_type, backend, sycl_devices] = generate_backends_with_devices(enable_profiling);
 	CAPTURE(backend_type, sycl_devices);
+	const bool device_profiling = enable_profiling && sycl_devices[0].has(sycl::aspect::queue_profiling);
+	bool expect_native_time = enable_profiling;
 
 	const auto dummy_ptr = static_cast<volatile int*>(backend->debug_alloc(sizeof(int)));
 	const size_t host_device_alloc_size = 4096;
@@ -406,6 +479,7 @@ TEST_CASE("backends report execution time iff profiling is enabled", "[backend]"
 	async_event event;
 
 	SECTION("on device kernels") {
+		expect_native_time = device_profiling;
 		*dummy_ptr = 0;
 		event = backend->enqueue_device_kernel(device_id(0), /* lane */ 0,
 		    [=](sycl::handler& cgh, const box<3>&, const std::vector<void*>&) {
@@ -423,6 +497,8 @@ TEST_CASE("backends report execution time iff profiling is enabled", "[backend]"
 		event = backend->enqueue_host_task(
 		    0 /* lane */, [&](const range<3>&, const box<3>&, const communicator*) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }, {}, ones,
 		    box_cast<3>(box<0>()), nullptr);
+		test_utils::await(event);
+		if(enable_profiling) { CHECK(event.get_native_execution_time() > std::chrono::nanoseconds::zero()); }
 	}
 
 	const auto unit_box = box_cast<3>(box<0>());
@@ -433,6 +509,7 @@ TEST_CASE("backends report execution time iff profiling is enabled", "[backend]"
 	}
 
 	SECTION("on device copies") {
+		expect_native_time = device_profiling;
 		event = backend->enqueue_device_copy(
 		    device_id(0), /* lane */ 0, host_ptr, device_ptr, linearized_layout(0), linearized_layout(0), unit_box, host_device_alloc_size);
 	}
@@ -440,9 +517,9 @@ TEST_CASE("backends report execution time iff profiling is enabled", "[backend]"
 	test_utils::await(event);
 
 	const auto time = event.get_native_execution_time();
-	REQUIRE(time.has_value() == enable_profiling);
-
-	if(enable_profiling) { CHECK(time.value() > std::chrono::nanoseconds(0)); }
+	REQUIRE(time.has_value() == expect_native_time);
+	// A short kernel or copy can start and finish within the same clock tick.
+	if(time) { CHECK(*time >= std::chrono::nanoseconds(0)); }
 
 	test_utils::await(backend->enqueue_device_free(device_id(0), device_ptr));
 	test_utils::await(backend->enqueue_host_free(host_ptr));

@@ -125,8 +125,16 @@ class cuda_event final : public async_event_impl {
 		assert(is_complete());
 		if(m_before == nullptr) return std::nullopt;
 		float ms = NAN;
-		CELERITY_CUDA_CHECK(cudaEventElapsedTime, &ms, m_before.get(), m_after.get());
-		return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<float, std::milli>(ms));
+		const auto status = cudaEventElapsedTime(&ms, m_before.get(), m_after.get());
+		if(status == cudaErrorNotReady || status == cudaErrorInvalidResourceHandle) {
+			CELERITY_DEBUG("CUDA event timing unavailable: {}", cudaGetErrorString(status));
+			return std::nullopt;
+		}
+		// CUDA can also report errors from earlier asynchronous launches here. Do not mask an execution failure.
+		if(status != cudaSuccess) { utils::panic("cudaEventElapsedTime: {}", cudaGetErrorString(status)); }
+		const std::chrono::duration<double, std::nano> duration = std::chrono::duration<double, std::milli>(ms);
+		if(!(duration.count() >= 0 && duration < std::chrono::nanoseconds::max())) return std::nullopt;
+		return std::chrono::duration_cast<std::chrono::nanoseconds>(duration);
 	}
 
   private:
@@ -229,7 +237,7 @@ async_event sycl_cuda_backend::enqueue_device_copy(device_id device, size_t devi
 {
 	return enqueue_device_work(device, device_lane, [=, this](sycl::queue& queue) {
 		return sycl_backend_detail::nd_copy_device_cuda(
-		    queue, source_base, dest_base, source_layout, dest_layout, copy_region, elem_size, is_profiling_enabled());
+		    queue, source_base, dest_base, source_layout, dest_layout, copy_region, elem_size, is_profiling_enabled(device));
 	});
 }
 

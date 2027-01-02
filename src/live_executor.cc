@@ -17,6 +17,7 @@
 #include "utils.h"
 #include "version.h"
 
+#include <chrono>
 #include <deque>
 #include <memory>
 #include <optional>
@@ -86,7 +87,8 @@ struct tracy_integration {
 	static TracyCZoneCtx begin_instruction_zone(const instruction_info& info, bool was_eagerly_submitted);
 
 	/// Close a Tracy zone - after emitting the instruction trace and generic instruction info if full tracing is enabled.
-	static void end_instruction_zone(const TracyCZoneCtx& ctx, const instruction_info& info, const std::string& trace, const async_event* opt_event = nullptr);
+	static void end_instruction_zone(
+	    const TracyCZoneCtx& ctx, const instruction_info& info, const std::string& trace, std::optional<std::chrono::nanoseconds> native_time = std::nullopt);
 
 	/// Picks the (optionally) pre-existing lane for an in-order queue submission, or an arbitrary free lane for async unordered send/receive instructions.
 	async_lane_cursor get_async_lane_cursor(const out_of_order_engine::assignment& assignment);
@@ -95,7 +97,7 @@ struct tracy_integration {
 	async_lane_cursor issue_async_instruction(instruction_info&& info, const out_of_order_engine::assignment& assignment, std::string&& trace);
 
 	/// Closes the tracy zone for an active async instruction; beginning the next queued zone in the same lane, if any.
-	void retire_async_instruction(const async_lane_cursor& cursor, const async_event& event);
+	void retire_async_instruction(const async_lane_cursor& cursor, std::optional<std::chrono::nanoseconds> native_time);
 };
 
 
@@ -202,7 +204,8 @@ TracyCZoneCtx tracy_integration::begin_instruction_zone(const instruction_info& 
 	return info.begin_zone(info, was_eagerly_submitted);
 }
 
-void tracy_integration::end_instruction_zone(const TracyCZoneCtx& ctx, const instruction_info& info, const std::string& trace, const async_event* opt_event) {
+void tracy_integration::end_instruction_zone(
+    const TracyCZoneCtx& ctx, const instruction_info& info, const std::string& trace, const std::optional<std::chrono::nanoseconds> native_time) {
 	if(tracy_detail::is_enabled_full()) {
 		std::string text;
 		text.reserve(512); // Observation: typical size for kernel instructions is 200 - 300 characters
@@ -216,16 +219,7 @@ void tracy_integration::end_instruction_zone(const TracyCZoneCtx& ctx, const ins
 			trace_line_start = trace.find_first_not_of(' ', trace_line_end + 1);
 		}
 
-		// Dump time and throughput measures if available. We pass an `async_event*` instead of a `optional<duration>` to this function because querying
-		// execution time of SYCL events is comparatively costly (~1µs) and can be skipped when CELERITY_TRACE=fast.
-		if(opt_event != nullptr) {
-			if(const auto native_execution_time = opt_event->get_native_execution_time(); native_execution_time.has_value()) {
-				fmt::format_to(std::back_inserter(text), "\nnative execution time: {:.2f}", as_sub_second(*native_execution_time));
-				if(info.bytes_processed.has_value()) {
-					fmt::format_to(std::back_inserter(text), "\nthroughput: {:.2f}", as_decimal_throughput(*info.bytes_processed, *native_execution_time));
-				}
-			}
-		}
+		if(native_time.has_value()) { append_native_timing(text, *native_time, info.bytes_processed); }
 
 		for(size_t i = 0; i < info.dependencies.size(); ++i) {
 			text += i == 0 ? "\ndepends: " : ", ";
@@ -265,7 +259,7 @@ tracy_integration::async_lane_cursor tracy_integration::issue_async_instruction(
 	return cursor;
 }
 
-void tracy_integration::retire_async_instruction(const async_lane_cursor& cursor, const async_event& event) {
+void tracy_integration::retire_async_instruction(const async_lane_cursor& cursor, const std::optional<std::chrono::nanoseconds> native_time) {
 	auto& lane = async_lanes.at(cursor.global_lane_id);
 
 	TracyFiberEnterHint(lane.fiber_name, lane.fiber_order);
@@ -274,7 +268,8 @@ void tracy_integration::retire_async_instruction(const async_lane_cursor& cursor
 		{
 			auto& completed_zone = lane.zone_queue.front();
 			assert(lane.active_zone_ctx.has_value());
-			end_instruction_zone(*lane.active_zone_ctx, completed_zone.info, completed_zone.trace, &event);
+			const bool is_retiring_zone = completed_zone.submission_idx_on_lane == cursor.submission_idx_on_lane;
+			end_instruction_zone(*lane.active_zone_ctx, completed_zone.info, completed_zone.trace, is_retiring_zone ? native_time : std::nullopt);
 			lane.active_zone_ctx.reset();
 			lane.zone_queue.pop_front();
 		}
@@ -531,15 +526,19 @@ void live_executor::impl::retire_async_instruction(const instruction_id iid, asy
 	}
 #endif
 
-	if(spdlog::should_log(spdlog::level::trace)) {
-		if(const auto native_time = async.event.get_native_execution_time(); native_time.has_value()) {
+	// Native queries can be expensive or throw. Query at most once, even when both trace logging and full Tracy instrumentation are enabled.
+	const bool trace = spdlog::should_log(spdlog::level::trace);
+	const bool measure = trace CELERITY_DETAIL_IF_TRACY_SUPPORTED(|| tracy_detail::is_enabled_full());
+	const auto native_time = measure ? async.event.get_native_execution_time() : std::nullopt;
+	if(trace) {
+		if(native_time.has_value()) {
 			CELERITY_TRACE("[executor] retired I{} after {:.2f}", iid, as_sub_second(*native_time));
 		} else {
 			CELERITY_TRACE("[executor] retired I{}", iid);
 		}
 	}
 
-	CELERITY_DETAIL_IF_TRACY_ENABLED(tracy->retire_async_instruction(*async.tracy_lane_cursor, async.event));
+	CELERITY_DETAIL_IF_TRACY_ENABLED(tracy->retire_async_instruction(*async.tracy_lane_cursor, native_time));
 
 	if(async.alloc_aid != null_allocation_id) {
 		const auto ptr = async.event.get_result();
@@ -949,9 +948,7 @@ live_executor::live_executor(std::unique_ptr<backend> backend, std::unique_ptr<c
     : m_root_comm(std::move(root_comm)), m_impl(std::make_unique<impl>(std::move(backend), m_root_comm.get(), m_submission_queue, dlg, policy)),
       m_thread(&live_executor::thread_main, this) {}
 
-live_executor::~live_executor() {
-	m_thread.join(); // thread_main will exit only after executing shutdown epoch
-}
+live_executor::~live_executor() { join(); }
 
 void live_executor::track_user_allocation(const allocation_id aid, void* const ptr) {
 	m_submission_queue.push(live_executor_detail::user_allocation_transfer{aid, ptr});
@@ -975,9 +972,13 @@ void live_executor::notify_scheduler_idle(const bool is_idle) {
 	m_submission_queue.push(live_executor_detail::scheduler_idle_state_change{.is_idle = is_idle});
 }
 
-std::chrono::nanoseconds live_executor::get_starvation_time() const { return std::chrono::nanoseconds(m_impl->total_starvation_time.load()); }
+void live_executor::join() {
+	if(m_thread.joinable()) { m_thread.join(); }
+}
 
-std::chrono::nanoseconds live_executor::get_active_time() const { return std::chrono::nanoseconds(m_impl->total_active_time.load()); }
+executor_times live_executor::get_times() const {
+	return {.active = std::chrono::nanoseconds(m_impl->total_active_time.load()), .starvation = std::chrono::nanoseconds(m_impl->total_starvation_time.load())};
+}
 
 void live_executor::thread_main() {
 	name_and_pin_and_order_this_thread(named_threads::thread_type::executor);

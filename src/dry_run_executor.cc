@@ -10,7 +10,7 @@ namespace celerity::detail {
 
 dry_run_executor::dry_run_executor(executor::delegate* const dlg) : m_thread(&dry_run_executor::thread_main, this, dlg) {}
 
-dry_run_executor::~dry_run_executor() { m_thread.join(); }
+dry_run_executor::~dry_run_executor() { join(); }
 
 void dry_run_executor::track_user_allocation(const allocation_id aid, void* const ptr) {
 	(void)aid; // ignore
@@ -35,9 +35,11 @@ void dry_run_executor::notify_scheduler_idle(const bool is_idle) {
 	(void)is_idle; // ignore
 }
 
-std::chrono::nanoseconds dry_run_executor::get_starvation_time() const { return std::chrono::nanoseconds(0); }
+void dry_run_executor::join() {
+	if(m_thread.joinable()) { m_thread.join(); }
+}
 
-std::chrono::nanoseconds dry_run_executor::get_active_time() const { return std::chrono::nanoseconds(0); }
+executor_times dry_run_executor::get_times() const { return {}; }
 
 void dry_run_executor::thread_main(executor::delegate* const dlg) {
 	name_and_pin_and_order_this_thread(named_threads::thread_type::executor);
