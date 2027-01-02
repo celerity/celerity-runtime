@@ -9,11 +9,15 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_all.hpp>
 
+#include <chrono>
+#include <tuple>
+
 #include <libenvpp/env.hpp>
 
 #include <celerity.h>
 
 #include "config.h"
+#include "executor.h"
 #include "ranges.h"
 #include "sycl_wrappers.h"
 
@@ -1052,37 +1056,31 @@ namespace detail {
 		CHECK(allocation_warning_received == (lookahead == experimental::lookahead::none));
 	}
 
-	TEST_CASE_METHOD(test_utils::runtime_fixture, "runtime prints a warning when executor starvation time is high", "[runtime]") {
-		const auto starve = GENERATE(true, false);
-		CAPTURE(starve);
-		if(starve) { test_utils::allow_max_log_level(log_level::warn); }
+	TEST_CASE("runtime prints a warning when executor starvation time is high", "[runtime]") {
+		// Exercise both strict thresholds with known durations. Sleeping after submission does not guarantee
+		// that the executor has finished initializing or started waiting for the scheduler.
+		using namespace std::chrono_literals;
+		const auto [active, starved, warn] = GENERATE(values<std::tuple<std::chrono::milliseconds, std::chrono::milliseconds, bool>>({
+		    {0ms, 0ms, false},
+		    {5ms, 2ms, false},
+		    {6ms, 2ms, true},
+		    {100ms, 20ms, false},
+		    {100ms, 21ms, true},
+		}));
+		CAPTURE(active, starved);
+		const auto warning = "The executor was starved for instructions for [0-9]+\\.[0-9] .{0,2}s, or [0-9]+\\.[0-9]% of the total active time of "
+		                     "[0-9]+\\.[0-9] .{0,2}s. This may indicate that your application is scheduler-bound. If you are interleaving Celerity tasks "
+		                     "with other work, try flushing the queue.";
+		if(warn) { test_utils::allow_higher_level_log_messages(log_level::warn, warning); }
+		log_executor_times(active, starved);
+		CHECK(test_utils::log_matches(log_level::warn, warning) == warn);
+		if(active == 0ms) { CHECK(test_utils::log_contains_exact(log_level::debug, "Executor active time: 0.0 s. Starvation time: 0.0 s (0.0%).")); }
+		if(starved == 21ms) { CHECK(test_utils::log_contains_exact(log_level::debug, "Executor active time: 100.0 ms. Starvation time: 21.0 ms (21.0%).")); }
+	}
 
-		// Create scope so we can safely destroy runtime afterwards
-		{
-			queue q;
-			// We abuse the lookahead mechanism to control starvation time, since the scheduler is considered busy while it is waiting to flush
-			experimental::set_lookahead(q, starve ? experimental::lookahead::infinite : experimental::lookahead::none);
-
-			buffer<int, 1> buf(1);
-			q.submit([&](handler& cgh) {
-				accessor acc(buf, cgh, all{}, write_only_host_task, no_init);
-				cgh.host_task(once, [=]() {
-					acc[0] = 42;
-					std::this_thread::sleep_for(std::chrono::milliseconds(100));
-				});
-			});
-			std::this_thread::sleep_for(std::chrono::milliseconds(35)); // we print a warning when starvation time > 20%
-			experimental::flush(q);
-		}
-
-		// Messages are printed on shutdown
+	TEST_CASE_METHOD(test_utils::runtime_fixture, "runtime reports executor times on shutdown", "[runtime]") {
+		{ queue q; }
 		destroy_runtime_now();
-
-		const bool starvation_warning_received = test_utils::log_matches(log_level::warn,
-		    "The executor was starved for instructions for [0-9]+\\.[0-9] .{0,2}s, or [0-9]+\\.[0-9]% of the total active time of [0-9]+\\.[0-9] .{0,2}s. This "
-		    "may "
-		    "indicate that your application is scheduler-bound. If you are interleaving Celerity tasks with other work, try flushing the queue.");
-		CHECK(starvation_warning_received == starve);
 
 		// We always print a debug message including both active and starvation time
 		CHECK(test_utils::log_matches(

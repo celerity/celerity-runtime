@@ -6,6 +6,7 @@
 #include "cgf_diagnostics.h"
 #include "command_graph_generator.h"
 #include "dry_run_executor.h"
+#include "executor.h"
 #include "host_object.h"
 #include "instruction_graph_generator.h"
 #include "live_executor.h"
@@ -429,6 +430,17 @@ namespace detail {
 		}
 	}
 
+	void log_executor_times(const std::chrono::nanoseconds active_time, const std::chrono::nanoseconds starvation_time) {
+		const auto ratio = active_time.count() == 0 ? 0.0 : static_cast<double>(starvation_time.count()) / static_cast<double>(active_time.count());
+		CELERITY_DEBUG(
+		    "Executor active time: {:.1f}. Starvation time: {:.1f} ({:.1f}%).", as_sub_second(active_time), as_sub_second(starvation_time), 100.0 * ratio);
+		if(active_time > std::chrono::milliseconds(5) && ratio > 0.2) {
+			CELERITY_WARN("The executor was starved for instructions for {:.1f}, or {:.1f}% of the total active time of {:.1f}. This may indicate that "
+			              "your application is scheduler-bound. If you are interleaving Celerity tasks with other work, try flushing the queue.",
+			    as_sub_second(starvation_time), 100.0 * ratio, as_sub_second(active_time));
+		}
+	}
+
 	runtime::impl::~impl() {
 		// LCOV_EXCL_START
 		if(m_num_live_queues != 0 || !m_live_buffers.empty() || !m_live_host_objects.empty()) {
@@ -445,16 +457,7 @@ namespace detail {
 		// Create and await the shutdown epoch
 		sync(epoch_action::shutdown);
 
-		const auto starvation_time = m_exec->get_starvation_time();
-		const auto active_time = m_exec->get_active_time();
-		const auto ratio = static_cast<double>(starvation_time.count()) / static_cast<double>(active_time.count());
-		CELERITY_DEBUG(
-		    "Executor active time: {:.1f}. Starvation time: {:.1f} ({:.1f}%).", as_sub_second(active_time), as_sub_second(starvation_time), 100.0 * ratio);
-		if(active_time > std::chrono::milliseconds(5) && ratio > 0.2) {
-			CELERITY_WARN("The executor was starved for instructions for {:.1f}, or {:.1f}% of the total active time of {:.1f}. This may indicate that "
-			              "your application is scheduler-bound. If you are interleaving Celerity tasks with other work, try flushing the queue.",
-			    as_sub_second(starvation_time), 100.0 * ratio, as_sub_second(active_time));
-		}
+		log_executor_times(m_exec->get_active_time(), m_exec->get_starvation_time());
 
 		// The shutdown epoch is, by definition, the last task (and command / instruction) issued. The executor can reach it while the scheduler
 		// is still notifying the executor's submission queue. Join the scheduler to ensure that the last submit has returned before destroying the

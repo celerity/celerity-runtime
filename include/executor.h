@@ -73,4 +73,7 @@ class executor {
 	virtual std::chrono::nanoseconds get_active_time() const = 0;
 };
 
+/// Report executor activity and warn about scheduler starvation at shutdown.
+void log_executor_times(std::chrono::nanoseconds active_time, std::chrono::nanoseconds starvation_time);
+
 } // namespace celerity::detail
